@@ -1,0 +1,1198 @@
+diff --git a/CyberFormula_mini_review/game.js b/CyberFormula_mini_webp/game.js
+index e0f8210..31088e8 100644
+--- a/CyberFormula_mini_review/game.js
++++ b/CyberFormula_mini_webp/game.js
+@@ -10,24 +10,20 @@ const SPEED_UNIT_SCALE = 36 / 17;
+ const MOVE_SCALE = WORLD_SPEED_SCALE / SPEED_UNIT_SCALE;
+ let CARWIDTH = 120;
+ let CARHEIGHT = 150;
+-const grandstandImg = new Image();
+-grandstandImg.src = 'track/grandstand.png'; // Make sure the path is correct 
+-  
+-// Pre-load Team Banners/Logos
+-const teamLogos = {
+-    "SUGO": new Image(),
+-    "AOI": new Image(),
+-    "UNION": new Image(),
+-    "STORMZENDER": new Image(),
+-    "MISSING": new Image(),
+-    "OTHERS": new Image()
++// Phase 2 (WebP + loading): grandstand and team logos are loaded on demand
++// (when a race starts / when the pit boxes are drawn), not at page load.
++let grandstandImg = null;
++const TEAM_LOGO_PATHS = {
++    "SUGO": "team/sugo.webp",
++    "AOI": "team/aoi.webp",
++    "UNION": "team/union_savior.webp",
++    "STORMZENDER": "team/stormzender.webp",
++    "MISSING": "team/missing_link.webp",
++    "OTHERS": "team/single/Phoenix.webp"
+ };
+-teamLogos["SUGO"].src = "team/sugo.webp";
+-teamLogos["AOI"].src = "team/aoi.webp";
+-teamLogos["UNION"].src = "team/union_savior.webp";
+-teamLogos["STORMZENDER"].src = "team/stormzender.webp";
+-teamLogos["MISSING"].src = "team/missing_link.webp";
+-teamLogos["OTHERS"].src = "team/single/Phoenix.webp";
++function getTeamLogo(key) {
++    return TEAM_LOGO_PATHS[key] ? getCachedImage(TEAM_LOGO_PATHS[key]) : null;
++}
+ 
+ const canvas = document.getElementById('game');
+ const ctx = canvas.getContext('2d');
+@@ -45,11 +41,11 @@ let W = canvas.width;
+ let H = canvas.height;
+ 
+ const AI_AVATAR_MAP = [
+-  {key: "asurada", img: "ai/AI_ASURADA.png", name: "ASURADA"},
+-  {key: "garland", img: "ai/AI_Garland.png", name: "GARLAND"},
+-  {key: "ogre", img: "ai/AI_OGRE.png", name: "OGRE" },
+-  {key: "al-zard", img: "ai/AI_ZARD.png", name: "AL-ZARD"},
+-  {key: "ex-zard", img: "ai/AI_ZARD.png", name: "EX-ZARD"}];
++  {key: "asurada", img: "ai/AI_ASURADA.webp", name: "ASURADA"},
++  {key: "garland", img: "ai/AI_Garland.webp", name: "GARLAND"},
++  {key: "ogre", img: "ai/AI_OGRE.webp", name: "OGRE" },
++  {key: "al-zard", img: "ai/AI_ZARD.webp", name: "AL-ZARD"},
++  {key: "ex-zard", img: "ai/AI_ZARD.webp", name: "EX-ZARD"}];
+ 
+ let currentAIAvatarImg = new Image();
+ let currentAIAvatarPath = '';
+@@ -83,16 +79,16 @@ function getCachedImage(path) {
+     return img;
+ }
+ function carVariantPath(spec, suffix) {
+-    return spec.image.replace(/\.png$/i, '') + suffix;
++    return spec.image.replace(/\.webp$/i, '') + suffix;
+ }
+ function preloadCarImages(car) {
+     if (!car || !car.spec || !car.spec.image) return;
+     const spec = car.spec;
+-    const suffixes = new Set(['.png']);
+-    if (spec.hasAero) suffixes.add('_ABoost.png');
++    const suffixes = new Set(['.webp']);
++    if (spec.hasAero) suffixes.add('_ABoost.webp');
+     if (spec.hasBoost) {
+         const special = spec.image.toUpperCase().includes('OGRE');
+-        suffixes.add((special || !spec.hasAero) ? '_Boost.png' : '_ABoost.png');
++        suffixes.add((special || !spec.hasAero) ? '_Boost.webp' : '_ABoost.webp');
+     }
+     suffixes.forEach(suffix => getCachedImage(carVariantPath(spec, suffix)));
+ }
+@@ -240,15 +236,14 @@ const DRIVER_DATA = {
+     "Luisa":     { name: "M. A. LUSIA",    img: "driver/Luisa.webp" }
+ };
+ 
+-// 建立圖片快取物件 (解決 ReferenceError)
++// Phase 2: driver portraits load on demand (spec panel / radio / bubble /
++// race-start preload for the 11 entrants) instead of all 20 at page load.
+ const driverImgCache = {};
+-
+-// 初始化並預載所有駕駛員圖片
+-Object.keys(DRIVER_DATA).forEach(key => {
+-    const img = new Image();
+-    img.src = DRIVER_DATA[key].img;
+-    driverImgCache[key] = img;
+-});
++function getDriverImage(key) {
++    if (!key || !DRIVER_DATA[key]) return null;
++    if (!driverImgCache[key]) driverImgCache[key] = getCachedImage(DRIVER_DATA[key].img);
++    return driverImgCache[key];
++}
+ 
+ const COMM_QUOTES = {
+     "boost": ["Raising boost pressure!", "Boost ON!", "Go!!", "Full Power!"],
+@@ -1369,11 +1364,10 @@ function followWaypoints(car) {
+ 
+ function loadTrack(i)  {
+   currentTrack = i;
+-  trackImg = new Image();
+-  trackImg.onload = () =>  {
+-    setText(hudEls.hud, `TRACK: ${TRACKS[i].name}`);
+-  };
+-trackImg.src = TRACKS[i].bgImage;
++  // Cached: revisiting a track (championship loop / retry) does not refetch.
++  trackImg = getCachedImage(TRACKS[i].bgImage);
++  grandstandImg = getCachedImage('track/grandstand.webp');
++  setText(hudEls.hud, `TRACK: ${TRACKS[i].name}`);
+ const t = TRACKS[i];
+ const waypointsX = t.waypoints.map(w => w.x);
+ const waypointsY = t.waypoints.map(w => w.y);
+@@ -1401,12 +1395,12 @@ function openTrackSelect(m)  {
+   TRACKS.forEach((t, i) =>  {
+     const d = document.createElement('div');
+     d.className = `track-card ${i === currentTrack ? 'selected' : ''}`;
+-    d.innerHTML = `<img src="${t.bgImage}" loading="lazy" decoding="async" alt=""><br>${t.name}`;
++    d.innerHTML = `<img src="${t.thumbImage || t.bgImage}" loading="lazy" decoding="async" alt=""><br>${t.name}`;
+     d.onclick = () =>  {
+       currentTrack = i;
+       grid.querySelectorAll('.track-card').forEach(c => c.classList.remove('selected'));
+       d.classList.add('selected');
+-      loadTrack(i);
++      // Full-size track image loads on race confirm, not on selection.
+     };
+   grid.appendChild(d);
+ });
+@@ -1454,7 +1448,7 @@ function updateCarSpecPanel(spec) {
+   const baseName = (spec.image || "")
+     .split("/")
+     .pop()
+-    .replace(".png", "")
++    .replace(".webp", "")
+     .replace(/_/g, " ");
+   nameElem.textContent = baseName;
+   
+@@ -1563,7 +1557,7 @@ function updateCarSpecPanel(spec) {
+     const supportedTeams = ["sugo", "aoi", "union_savior", "stormzender", "missing_link"];
+ 
+     if (teamKey && supportedTeams.includes(teamKey)) {
+-      const logoPath = `team/${teamKey}.webp`;   // 你如用 .png 就改做 .png
++      const logoPath = `team/${teamKey}.webp`;   // 你如用 .webp 就改做 .webp
+       teamLogo.style.display = "block";
+       teamLogo.src = logoPath;
+ 
+@@ -1657,7 +1651,7 @@ function buildCarList()  {
+ 
+       const baseName = car.image
+         .split('/').pop()
+-        .replace('.png', '')
++        .replace('.webp', '')
+         .replace(/_/g, ' ');
+ 
+       const carName = document.createElement('p');
+@@ -1818,6 +1812,9 @@ player.imageState = 'CIRCUIT';
+ player.imagePath = player.spec ? player.spec.image : '';
+ preloadCarImages(player);
+ allCars.forEach(preloadCarImages);
++// Entrant driver portraits (radio / mini-bubble) ready before countdown ends.
++getDriverImage(player.spec && player.spec.driver);
++allCars.forEach(car => getDriverImage(car.spec && car.spec.driver));
+ lastRankingUpdate = 0; // force a fresh ranking on the first frame
+ 
+ const wps = TRACKS[currentTrack].waypoints;
+@@ -2003,18 +2000,18 @@ function drawStartGrid(ctx, track, scale)  {
+ ctx.restore();
+ }
+ 
+-// 只檢查 _ABoost.png（Aero Mode）
++// 只檢查 _ABoost.webp（Aero Mode）
+ function getAeroImagePath(originalPath) {
+   if (!originalPath || originalPath === 'null') return null;
+-  const path = originalPath.replace(/\.png$/i, '') + '_ABoost.png';
++  const path = originalPath.replace(/\.webp$/i, '') + '_ABoost.webp';
+   const cached = imageCache.get(path);
+   return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
+ }
+ 
+-// 只檢查 _Boost.png（純 Boost）
++// 只檢查 _Boost.webp（純 Boost）
+ function getBoostImagePath(originalPath) {
+   if (!originalPath || originalPath === 'null') return null;
+-  const path = originalPath.replace(/\.png$/i, '') + '_Boost.png';
++  const path = originalPath.replace(/\.webp$/i, '') + '_Boost.webp';
+   const cached = imageCache.get(path);
+   return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
+ }
+@@ -2070,15 +2067,15 @@ function switchCarImage(car, isCurrentlyBoosting = false) {
+     const spec = car.spec;
+     const isSpecialCar = spec.image.toUpperCase().includes("OGRE");
+ 
+-    let targetSuffix = ".png";
++    let targetSuffix = ".webp";
+     let currentModeName = "CIRCUIT";
+ 
+     if (isCurrentlyBoosting && spec.hasBoost) {
+-        targetSuffix = (isSpecialCar || !spec.hasAero) ? "_Boost.png" : "_ABoost.png";
++        targetSuffix = (isSpecialCar || !spec.hasAero) ? "_Boost.webp" : "_ABoost.webp";
+         currentModeName = "BOOST";
+     }
+     else if (car.isAeroMode && spec.hasAero) {
+-        targetSuffix = "_ABoost.png";
++        targetSuffix = "_ABoost.webp";
+         currentModeName = "AERO";
+     }
+ 
+@@ -2395,7 +2392,7 @@ function drawCarMiniBubble(ctx, car) {
+     ctx.arc(bx, by, radius, 0, Math.PI * 2);
+     ctx.clip();
+     
+-    const img = driverImgCache[driverKey];
++    const img = getDriverImage(driverKey);
+     if (img && img.complete && img.naturalWidth > 0) {
+         ctx.drawImage(img, bx - radius, by - radius, radius * 2, radius * 2);
+     } else {
+@@ -2649,7 +2646,7 @@ function loop() {
+                 ctx.strokeStyle = (i === 0) ? "#00ffff" : "#555";
+                 ctx.lineWidth = 4;
+                 ctx.strokeRect(currentX, currentY - boxH/2, boxW, boxH);
+-                const logo = (i === 0) ? teamLogos[currentTeamKey] : null; 
++                const logo = (i === 0) ? getTeamLogo(currentTeamKey) : null; 
+                 if (logo && logo.complete) ctx.drawImage(logo, currentX + (boxW/2 - 40), currentY - 40, 80, 80);
+                 ctx.fillStyle = (i === 0) ? "#00ffff" : "#aaa";
+                 ctx.font = "bold 20px Rajdhani";
+@@ -2659,7 +2656,7 @@ function loop() {
+     }
+ 
+     // --- [第 3 層：裝飾與環境 (看台)] ---
+-    if (grandstandImg.complete) {
++    if (grandstandImg && grandstandImg.complete && grandstandImg.naturalWidth) {
+         const startY = trackData.start.y * SCALE - 1000;
+         const startX = trackData.start.x * SCALE - 700;
+         for(let i = 0; i < 4; i++) ctx.drawImage(grandstandImg, startX, startY + (i * grandstandImg.height * 0.45));
+@@ -3873,7 +3870,7 @@ if (gameState !== "title")  {
+ 
+ if (gameState === 'racing') {
+ 	const currentCarSpec = CARSPECS[selectedCar];
+-	const rawName = currentCarSpec.image.split('/').pop().replace('.png', '').replace(/_/g, ' ');
++	const rawName = currentCarSpec.image.split('/').pop().replace('.webp', '').replace(/_/g, ' ');
+ 	const carNameLower = rawName.toLowerCase();
+ 
+ 	updateAIAvatarByCarName(carNameLower);
+@@ -4180,7 +4177,7 @@ if (gameState !== 'title')  {
+     updateAeroMode(car, false); 
+     
+     // 2. 根據 Boost 狀態切換圖片
+-    // 就算沒有 AERO 的車，開 Boost 時也會嘗試換成 _Boost.png
++    // 就算沒有 AERO 的車，開 Boost 時也會嘗試換成 _Boost.webp
+     switchCarImage(car, car.isBoosting); 
+     // 視覺特效：AERO、BOOST 或正在 Slipstream 都要噴氣流
+     if (car.isAeroMode || car.isBoosting || car.isDrafting) {
+@@ -4251,8 +4248,10 @@ document.getElementById('confirmTrackBtn').onclick = () =>  {
+ 
+ document.getElementById('confirmBtn').onclick = () =>  {
+   document.getElementById('carMenu').classList.remove('active');
+-  playerCarImg.src = CARSPECS[selectedCar].image;
+-  playerCarImg.onload = startRace;
++  loadTrack(currentTrack);
++  playerCarImg = getCachedImage(CARSPECS[selectedCar].image);
++  if (playerCarImg.complete && playerCarImg.naturalWidth) startRace();
++  else playerCarImg.onload = startRace;
+ };
+ 
+ document.getElementById('backToMenuBtn').onclick = () =>  {
+@@ -4356,7 +4355,8 @@ if (boostBtn) {
+         keys['Space'] = false;  // 放開 Space
+     }, {passive: false});
+ }
+-loadTrack(0);
++// Phase 2: do not load a full-size track image at page load; the selected
++// track loads when the player confirms their car (see confirmBtn).
+ if (!raceFinished)  {
+   requestAnimationFrame(loop);
+ }
+diff --git a/CyberFormula_mini_review/cars.js b/CyberFormula_mini_webp/cars.js
+index 90a79f9..606b4cc 100644
+--- a/CyberFormula_mini_review/cars.js
++++ b/CyberFormula_mini_webp/cars.js
+@@ -1,68 +1,68 @@
+-const CARSPECS = [
+-  { image: "1. SUGO/asurada_gsx.png", acceleration: 4.8, handling: 0.7, hasAero: false, hasBoost: true, turn: "none", driver: "Kazami"},
+-  { image: "1. SUGO/Asurada_GSX_Rally.png", acceleration: 4.8, handling: 0.7 , hasAero: false, hasBoost: true, turn: "none", driver: "Kazami"},
+-  
+-  { image: "1. SUGO/Super_Asurada_01.png", acceleration: 5.1, handling: 0.8 , hasAero: true, hasBoost: true, turn: "none", driver: "Kazami"},
+-  { image: "1. SUGO/S-Asurada-AKF-11.png", acceleration: 5.25, handling: 0.7 , hasAero: true, hasBoost: true, turn: "none", driver: "Kazami"},
+-  { image: "1. SUGO/n-Asurada_AKF-0_G.png", acceleration: 5.3, handling: 0.7 , hasAero: true, hasBoost: true, turn: "lift", driver: "Kazami"},
+-  { image: "1. SUGO/n-Asurada_AKF-0_G_A.png", acceleration: 5.0, handling: 0.7 , hasAero: false, hasBoost: true, turn: "lift", driver: "Asuka"},
+-  { image: "1. SUGO/Vision-Asurada.png", acceleration: 5.2, handling: 0.7 , hasAero: true, hasBoost: true, turn: "lift", driver: "Kazami"},
+-  
+-  { image: "1. SUGO/Garland.png", acceleration: 5.25, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Kazami"},
+-  { image: "1. SUGO/Garland_B.png", acceleration: 5.2, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Henri"},
+-
+-  { image: "2. AOI/Fire Superion_GTR.png", acceleration: 4.8, handling: 0.7 , hasAero: false, hasBoost: true, turn: "none", driver: "Shinjo"},
+-  { image: "2. AOI/Ex-Superion_ZA-8_B.png", acceleration: 5.0, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Shinjo"},
+-  
+-  { image: "2. AOI/Stealth Jaguar Z-7.png", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Kaga"},
+-  { image: "2. AOI/Stealth Jaguar Z-7B.png", acceleration: 4.75, handling: 0.75 , hasAero: false, hasBoost: false, turn: "none", driver: "Kaga"},
+-
+-  { image: "2. AOI/Ex-Superion_ZA-10.png", acceleration: 5.1, handling: 0.8 , hasAero: true, hasBoost: true, turn: "none", driver: "Kaga"},
+-  { image: "2. AOI/Ogre.png", acceleration: 5.35, handling: 0.95 , hasAero: true, hasBoost: true, turn: "mirage", driver: "Kaga"},
+-  
+-  { image: "2. AOI/Al-Zard NP-1.png", acceleration: 5.2, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Phil"},
+-  { image: "2. AOI/Al-Zard NP-1_B.png", acceleration: 5.1, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Kaga"},  
+-  { image: "2. AOI/Al-Zard NP-1_S.png", acceleration: 5.1, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Nagumo"},
+-  { image: "2. AOI/Al-Zard NP-2.png", acceleration: 5.25, handling: 0.75 , hasAero: true, hasBoost: true, turn: "special", driver: "Shinjo"},
+-
+-  { image: "2. AOI/EX-zard_ZA-11.png", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Shiba"},  
+-  { image: "2. AOI/EX-zard_ZA-11_B.png", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Shinjo"},
+-  { image: "2. AOI/EX-zard_ZA-11_C.png", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Kaga"},
+-  
+-  { image: "2. AOI/Ex-Superion_ZA-8.png", acceleration: 5.0, handling: 0.88 , hasAero: true, hasBoost: true, turn: "none", driver: "Shoemach"},
+-  { image: "3. UNION SAVIOR/Knight_Saber.png", acceleration: 4.9, handling: 0.82 , hasAero: false, hasBoost: false, turn: "none", driver: "Shoemach"},
+-  
+-  { image: "3. UNION SAVIOR/Issuxark_00-X.png", acceleration: 4.7, handling: 0.8 , hasAero: false, hasBoost: true, turn: "none", driver: "Randoll"},
+-  { image: "3. UNION SAVIOR/Issuxark_00-X3_II.png", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: true, turn: "special", driver: "Randoll"},
+-  { image: "3. UNION SAVIOR/Issuxark_00-X3_II_B.png", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: true, turn: "none", driver: "Shinjo"},
+-  { image: "3. UNION SAVIOR/Issuxark_00-X3_II_B.png", acceleration: 5.1, handling: 0.8 , hasAero: false, hasBoost: true, turn: "special", driver: "Sera"},
+-  
+-  { image: "4. STORMZENDER/Stil_HG-161.png", acceleration: 4.8, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"},
+-  { image: "4. STORMZENDER/Stil_HG-162.png", acceleration: 4.8, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian"},
+-  { image: "4. STORMZENDER/Stil_HG-164.png", acceleration: 4.9, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"},
+-  { image: "4. STORMZENDER/Stil_HG-165.png", acceleration: 4.9, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian"},
+-  { image: "4. STORMZENDER/SPIEGEL_HP-022.png", acceleration: 5.0, handling: 0.95 , hasAero: true, hasBoost: false, turn: "special", driver: "Gudelhian"}, 
+-  { image: "4. STORMZENDER/SPIEGEL_HP-022_2.png", acceleration: 5.05, handling: 0.95 , hasAero: true, hasBoost: false, turn: "special", driver: "Luisa"},  
+-  { image: "4. STORMZENDER/SPIEGEL_HP-022_B.png", acceleration: 5.0, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"}, 
+-  
+-  { image: "5. MISSING LINK/MISSIONNEL_VR-4.png", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Bootsvorz"},  
+-  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3.png", acceleration: 4.8, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Bootsvorz"},
+-  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3B.png", acceleration: 4.9, handling: 0.6 , hasAero: false, hasBoost: false, turn: "special", driver: "Leon"},
+-  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3B.png", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: false, turn: "special", driver: "Henri"},
+-  { image: "5. MISSING LINK/Asurada_GST.png", acceleration: 4.8, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Osamu"},  
+-  
+-  { image: "6. OTHERS SINGLE RACER/Albatrander_602.png", acceleration: 4.65, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Otomo", teamLogo: "team/single/DDT.webp"},
+-  { image: "6. OTHERS SINGLE RACER/EL-CONDOL_B-15.png", acceleration: 4.7, handling: 0.75 , hasAero: false, hasBoost: false, turn: "none", driver: "Lopes", teamLogo: "team/single/AGS_Insignia.webp"},
+-  { image: "6. OTHERS SINGLE RACER/SILENT_SCREAMER-β.png", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel", teamLogo: "team/single/SGM.webp"},
+-  { image: "6. OTHERS SINGLE RACER/Stampede_RS.png", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian", teamLogo: "team/single/Star_Stampede.webp"},
+-  { image: "6. OTHERS SINGLE RACER/Advanced_Phoenix.png", acceleration: 5.2, handling: 0.75 , hasAero: true, hasBoost: true, turn: "comet", driver: "Toma",teamLogo: "team/single/Phoenix.webp"},
+-  { image: "6. OTHERS SINGLE RACER/Advanced_Phoenix.png", acceleration: 5.3, handling: 0.85 , hasAero: true, hasBoost: true, turn: "comet_evo", driver: "Toma", teamLogo: "team/single/Phoenix.webp"}
+-];
+-
+-
+-
+-
+-
+-
+-
+-
++const CARSPECS = [
++  { image: "1. SUGO/asurada_gsx.webp", acceleration: 4.8, handling: 0.7, hasAero: false, hasBoost: true, turn: "none", driver: "Kazami"},
++  { image: "1. SUGO/Asurada_GSX_Rally.webp", acceleration: 4.8, handling: 0.7 , hasAero: false, hasBoost: true, turn: "none", driver: "Kazami"},
++  
++  { image: "1. SUGO/Super_Asurada_01.webp", acceleration: 5.1, handling: 0.8 , hasAero: true, hasBoost: true, turn: "none", driver: "Kazami"},
++  { image: "1. SUGO/S-Asurada-AKF-11.webp", acceleration: 5.25, handling: 0.7 , hasAero: true, hasBoost: true, turn: "none", driver: "Kazami"},
++  { image: "1. SUGO/n-Asurada_AKF-0_G.webp", acceleration: 5.3, handling: 0.7 , hasAero: true, hasBoost: true, turn: "lift", driver: "Kazami"},
++  { image: "1. SUGO/n-Asurada_AKF-0_G_A.webp", acceleration: 5.0, handling: 0.7 , hasAero: false, hasBoost: true, turn: "lift", driver: "Asuka"},
++  { image: "1. SUGO/Vision-Asurada.webp", acceleration: 5.2, handling: 0.7 , hasAero: true, hasBoost: true, turn: "lift", driver: "Kazami"},
++  
++  { image: "1. SUGO/Garland.webp", acceleration: 5.25, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Kazami"},
++  { image: "1. SUGO/Garland_B.webp", acceleration: 5.2, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Henri"},
++
++  { image: "2. AOI/Fire Superion_GTR.webp", acceleration: 4.8, handling: 0.7 , hasAero: false, hasBoost: true, turn: "none", driver: "Shinjo"},
++  { image: "2. AOI/Ex-Superion_ZA-8_B.webp", acceleration: 5.0, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Shinjo"},
++  
++  { image: "2. AOI/Stealth Jaguar Z-7.webp", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Kaga"},
++  { image: "2. AOI/Stealth Jaguar Z-7B.webp", acceleration: 4.75, handling: 0.75 , hasAero: false, hasBoost: false, turn: "none", driver: "Kaga"},
++
++  { image: "2. AOI/Ex-Superion_ZA-10.webp", acceleration: 5.1, handling: 0.8 , hasAero: true, hasBoost: true, turn: "none", driver: "Kaga"},
++  { image: "2. AOI/Ogre.webp", acceleration: 5.35, handling: 0.95 , hasAero: true, hasBoost: true, turn: "mirage", driver: "Kaga"},
++  
++  { image: "2. AOI/Al-Zard NP-1.webp", acceleration: 5.2, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Phil"},
++  { image: "2. AOI/Al-Zard NP-1_B.webp", acceleration: 5.1, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Kaga"},  
++  { image: "2. AOI/Al-Zard NP-1_S.webp", acceleration: 5.1, handling: 0.75 , hasAero: true, hasBoost: true, turn: "none", driver: "Nagumo"},
++  { image: "2. AOI/Al-Zard NP-2.webp", acceleration: 5.25, handling: 0.75 , hasAero: true, hasBoost: true, turn: "special", driver: "Shinjo"},
++
++  { image: "2. AOI/EX-zard_ZA-11.webp", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Shiba"},  
++  { image: "2. AOI/EX-zard_ZA-11_B.webp", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Shinjo"},
++  { image: "2. AOI/EX-zard_ZA-11_C.webp", acceleration: 5.3, handling: 0.8 , hasAero: true, hasBoost: true, turn: "special", driver: "Kaga"},
++  
++  { image: "2. AOI/Ex-Superion_ZA-8.webp", acceleration: 5.0, handling: 0.88 , hasAero: true, hasBoost: true, turn: "none", driver: "Shoemach"},
++  { image: "3. UNION SAVIOR/Knight_Saber.webp", acceleration: 4.9, handling: 0.82 , hasAero: false, hasBoost: false, turn: "none", driver: "Shoemach"},
++  
++  { image: "3. UNION SAVIOR/Issuxark_00-X.webp", acceleration: 4.7, handling: 0.8 , hasAero: false, hasBoost: true, turn: "none", driver: "Randoll"},
++  { image: "3. UNION SAVIOR/Issuxark_00-X3_II.webp", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: true, turn: "special", driver: "Randoll"},
++  { image: "3. UNION SAVIOR/Issuxark_00-X3_II_B.webp", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: true, turn: "none", driver: "Shinjo"},
++  { image: "3. UNION SAVIOR/Issuxark_00-X3_II_B.webp", acceleration: 5.1, handling: 0.8 , hasAero: false, hasBoost: true, turn: "special", driver: "Sera"},
++  
++  { image: "4. STORMZENDER/Stil_HG-161.webp", acceleration: 4.8, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"},
++  { image: "4. STORMZENDER/Stil_HG-162.webp", acceleration: 4.8, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian"},
++  { image: "4. STORMZENDER/Stil_HG-164.webp", acceleration: 4.9, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"},
++  { image: "4. STORMZENDER/Stil_HG-165.webp", acceleration: 4.9, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian"},
++  { image: "4. STORMZENDER/SPIEGEL_HP-022.webp", acceleration: 5.0, handling: 0.95 , hasAero: true, hasBoost: false, turn: "special", driver: "Gudelhian"}, 
++  { image: "4. STORMZENDER/SPIEGEL_HP-022_2.webp", acceleration: 5.05, handling: 0.95 , hasAero: true, hasBoost: false, turn: "special", driver: "Luisa"},  
++  { image: "4. STORMZENDER/SPIEGEL_HP-022_B.webp", acceleration: 5.0, handling: 0.95 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel"}, 
++  
++  { image: "5. MISSING LINK/MISSIONNEL_VR-4.webp", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Bootsvorz"},  
++  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3.webp", acceleration: 4.8, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Bootsvorz"},
++  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3B.webp", acceleration: 4.9, handling: 0.6 , hasAero: false, hasBoost: false, turn: "special", driver: "Leon"},
++  { image: "5. MISSING LINK/STRATMISSIONNEL_MS-3B.webp", acceleration: 5.0, handling: 0.8 , hasAero: false, hasBoost: false, turn: "special", driver: "Henri"},
++  { image: "5. MISSING LINK/Asurada_GST.webp", acceleration: 4.8, handling: 0.8 , hasAero: false, hasBoost: false, turn: "none", driver: "Osamu"},  
++  
++  { image: "6. OTHERS SINGLE RACER/Albatrander_602.webp", acceleration: 4.65, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Otomo", teamLogo: "team/single/DDT.webp"},
++  { image: "6. OTHERS SINGLE RACER/EL-CONDOL_B-15.webp", acceleration: 4.7, handling: 0.75 , hasAero: false, hasBoost: false, turn: "none", driver: "Lopes", teamLogo: "team/single/AGS_Insignia.webp"},
++  { image: "6. OTHERS SINGLE RACER/SILENT_SCREAMER-β.webp", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Heinel", teamLogo: "team/single/SGM.webp"},
++  { image: "6. OTHERS SINGLE RACER/Stampede_RS.webp", acceleration: 4.7, handling: 0.7 , hasAero: false, hasBoost: false, turn: "none", driver: "Gudelhian", teamLogo: "team/single/Star_Stampede.webp"},
++  { image: "6. OTHERS SINGLE RACER/Advanced_Phoenix.webp", acceleration: 5.2, handling: 0.75 , hasAero: true, hasBoost: true, turn: "comet", driver: "Toma",teamLogo: "team/single/Phoenix.webp"},
++  { image: "6. OTHERS SINGLE RACER/Advanced_Phoenix.webp", acceleration: 5.3, handling: 0.85 , hasAero: true, hasBoost: true, turn: "comet_evo", driver: "Toma", teamLogo: "team/single/Phoenix.webp"}
++];
++
++
++
++
++
++
++
++
+diff --git a/CyberFormula_mini_review/track.js b/CyberFormula_mini_webp/track.js
+index f9ba0ab..d5e3981 100644
+--- a/CyberFormula_mini_review/track.js
++++ b/CyberFormula_mini_webp/track.js
+@@ -1,371 +1,378 @@
+-// track.js
+-var TRACKS = [
+-  {
+-	//1--------------------------------------------------------------------------  
+-    name: "Shanghai Circuit",
+-    bgImage: "track/china-2.png",
+-    start: { x: 1961, y:1712 },  // 圈數檢測線
+-    playerStart: { x: 1949, y: 2157, angle: -Math.PI/2 },
+-    gridPositions: [  // 11個AI車起跑位（可自訂）
+-      {x:1949, y:1787}, {x:1981, y:1807}, {x:1949, y:1861}, {x:1981, y:1885},
+-      {x:1949, y:1935}, {x:1981, y:1960}, {x:1949, y:2009}, {x:1981, y:2038},
+-      {x:1949, y:2083}, {x:1981, y:2108}, {x:1949, y:2157}
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 1977, y: 3620 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 2160, y: 2031 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 2031, y: 1020 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 1977, y: 3620 }, // 從賽道駛入
+-      { x: 2100, y: 2800 },
+-	  { x: 2100, y: 2100 },
+-      { x: 2100, y: 2031 }, // <-- Pit Stop 停車點
+-      { x: 2100, y: 1974 },
+-	  { x: 2100, y: 1474 },
+-      { x: 1997, y: 1120 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-     {x:1961,y:705},{x:2140,y:417}, {x:2399,y:265}, {x:2695,y:258}, {x:2854,y:440}, 
+-     {x:2793,y:622}, {x:2596,y:614}, {x:2429,y:690}, {x:2528,y:819}, {x:2778,y:834},
+-     {x:2930,y:774},{x:3841,y:159}, {x:4031,y:144}, {x:5238,y:204}, {x:5284,y:326}, 
+-     {x:5200,y:417}, {x:5018,y:553}, {x:3659,y:660}, {x:3469,y:796}, {x:3295,y:1016}, 
+-     {x:3257,y:1305},{x:3310,y:1540}, {x:3545,y:1775}, {x:3780,y:2003}, {x:3818,y:2322}, 
+-     {x:2953,y:3156},{x:3014,y:3331}, {x:3165,y:3452}, {x:3363,y:3422}, {x:5891,y:2610}, 
+-     {x:5967,y:2504},{x:5800,y:2314}, {x:5914,y:2048}, {x:6157,y:2041}, {x:6362,y:2155}, 
+-     {x:6491,y:2382},{x:6483,y:2686}, {x:6293,y:2906}, {x:417,y:5091}, {x:280,y:5008}, 
+-     {x:364,y:4849},{x:660,y:4636}, {x:1890,y:4166}, {x:1936,y:4021}, {x:1961,y:1904}
+-    ],
+-    originalWidth: 7000,
+-    originalHeight: 5312
+-  },
+-  {
+-	//2-------------------------------------------------------------------------- 	  
+-    name: "Le Mans Circuit",
+-    bgImage: "track/Le_Mans_Circuit.png",
+-    start: { x:305, y:1876 },  // 圈數檢測線
+-    playerStart: { x: 327, y: 2376, angle: -Math.PI/2 },
+-    gridPositions: [  // 11個AI車起跑位（可自訂）
+-      {x:327, y:1951}, {x:282, y:1994}, {x:327, y:2036}, {x:282, y:2079},
+-      {x:327, y:2121}, {x:282, y:2164}, {x:327, y:2206}, {x:282, y:2249},
+-      {x:327, y:2291}, {x:282, y:2334}, {x:327, y:2376}
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 339, y: 2676 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 460, y: 1600 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 374, y: 1347 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 339, y: 2676 }, // 從賽道駛入
+-      { x: 450, y: 2400 },
+-	  { x: 450, y: 1680 },
+-      { x: 450, y: 1600 }, // <-- Pit Stop 停車點
+-      { x: 450, y: 1550 },
+-	  { x: 450, y: 1450 },
+-      { x: 333, y: 1340 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-	{x:305, y:1360}, {x:330, y:1190}, {x:419, y:1104}, {x:546, y:1140}, {x:620, y:1218},
+-	{x:656, y:1800}, {x:705, y:1868}, {x:763, y:1842}, {x:1561, y:1060}, {x:1691, y:1000},
+-	{x:1751, y:880}, {x:2162, y:680}, {x:2242, y:420}, {x:2622, y:140}, {x:2772, y:120},
+-	{x:2979, y:235}, {x:4881, y:5251}, {x:5034, y:6770}, {x:5034, y:6900}, {x:4854, y:6890},
+-	{x:4063, y:6690}, {x:3283, y:6330}, {x:2772, y:5930}, {x:2702, y:5730}, {x:2362, y:5870},
+-	{x:1611, y:4380}, {x:1481, y:4260}, {x:1351, y:4250}, {x:1171, y:4390}, {x:1030, y:4440},
+-	{x:910, y:4330}, {x:770, y:3960}, {x:300, y:3640}, {x:305, y:1960}
+-    ],
+-    originalWidth: 5165,
+-    originalHeight: 7000
+-  },
+-  {
+-	 //3-------------------------------------------------------------------------- 
+-    name: "Suzuka Circuit",
+-    bgImage: "track/suzuka-6svg.png",                 // 你儲存為 suzuka.png
+-    start: { x: 540, y: 1977 },            // 圈數檢測線（過主直道起點）
+-    playerStart: { x:560, y:2290, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
+-    gridPositions: [                       // 11 個起跑位（由前到後）
+-      {x:560, y:2052},  {x:525, y:2080},
+-      {x:560, y:2098},  {x:525, y:2125},
+-      {x:560, y:2143}, {x:525, y:2169},
+-      {x:560, y:2192}, {x:525, y:2220},
+-      {x:560, y:2240}, {x:525, y:2266},
+-      {x:560, y:2290}                     // 玩家位置（第11位）
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 586, y: 2893 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 670, y: 1900 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 582, y: 1480 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 586, y: 2893 }, // 從賽道駛入
+-      { x: 660, y: 2400 },
+-	  { x: 660, y: 2100 },
+-      { x: 660, y: 1900 }, // <-- Pit Stop 停車點
+-      { x: 660, y: 1700},
+-	  { x: 660, y: 1600},
+-      { x: 579, y: 1480 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-
+-    underpassIndices: { start: 33, end: 34 }, // The part going UNDER
+-    bridgeIndices: { start: 53, end: 54 },    // The part going OVER
+-	
+-    waypoints: [
+-    {x:540, y:2052},{x:540, y:1800}, {x:540, y:1500},  {x:540, y:1200},
+-	{x:540, y:1000}, {x:520, y:840},{x:601, y:640},{x:731, y:530},{x:921, y:480},{x:1081, y:540},
+-	{x:1132, y:670},{x:1112, y:980},{x:1112, y:1290},{x:1222, y:1420},{x:1302, y:1530},
+-	{x:1302, y:1680},{x:1222, y:1910},{x:1202, y:2060},{x:1362, y:2240},{x:1502, y:2371},
+-	{x:1502, y:2541},{x:1412, y:2631},{x:1112, y:2821},{x:1041, y:3021},{x:1122, y:3201},
+-	{x:1272, y:3391},{x:1552, y:3521},{x:1853, y:3561},{x:2264, y:3491},{x:2524, y:3451},
+-	{x:2795, y:3541},{x:2975, y:3701},{x:3015, y:3821},{x:2965, y:3951},{x:2574, y:4541},
+-	{x:2234, y:4742},{x:2053, y:4832},{x:2133, y:4922},{x:2314, y:4912},{x:2815, y:4802},
+-	{x:3185, y:4832},{x:3386, y:4952},{x:3746, y:5512},{x:3786, y:5772},{x:3726, y:5982},
+-	{x:3596, y:6382},{x:3826, y:6602},{x:4067, y:6622},{x:4207, y:6492},{x:4237, y:6312},
+-	{x:4107, y:5892},{x:3877, y:5402},{x:3566, y:5022},{x:2955, y:4151},{x:2704, y:3861},
+-	{x:2333, y:3741},{x:1813, y:3741},{x:1362, y:3781},{x:1202, y:3621},{x:951, y:3571},
+-	{x:711, y:3431},{x:561, y:2981},{x:540, y:2421}             // 回到起點線
+-    ],
+-    originalWidth: 4939,    // 請量度你圖片實際像素寬度
+-    originalHeight: 7003    // 請量度你圖片實際像素高度
+-  },
+-  {
+-	//4--------------------------------------------------------------------------   
+-    name: "Brazil Interlagos Circuit",
+-    bgImage: "track/Interlagos.png",                 // 你儲存為 suzuka.png
+-    start: { x: 5131, y: 2912 },            // 圈數檢測線（過主直道起點）
+-    playerStart: { x:5144, y:3252, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
+-    gridPositions: [                       // 11 個起跑位（由前到後）
+-      {x:5144, y:3002},  {x:5109, y:3036},
+-      {x:5144, y:3052},  {x:5109, y:3086},
+-      {x:5144, y:3102}, {x:5109, y:3136},
+-      {x:5144, y:3152}, {x:5109, y:3186},
+-      {x:5144, y:3202}, {x:5109, y:3236},
+-      {x:5144, y:3252}                     // 玩家位置（第11位）
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 5160, y: 3799 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 5324, y: 2945 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 5189, y: 1502 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 5160, y: 3799 }, // 從賽道駛入
+-      { x: 5300, y: 3400 },
+-	  { x: 5300, y: 3100 },
+-      { x: 5300, y: 2945 }, // <-- Pit Stop 停車點
+-      { x: 5300, y: 2700 },
+-	  { x: 5300, y: 1800 },
+-      { x: 5187, y: 1502 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-	{x:5137, y:2931}, {x:5155, y:1066}, {x:5042, y:735}, {x:4937, y:645}, 
+-	{x:4757, y:630}, {x:4478, y:773}, {x:4358, y:803}, {x:4215, y:728}, 
+-	{x:4004, y:517}, {x:3794, y:352}, {x:3546, y:269}, {x:3290, y:231}, 
+-	{x:3049, y:269}, {x:2899, y:344}, {x:2688, y:457}, {x:2530, y:652}, 
+-	{x:454, y:3901}, {x:417, y:4037}, {x:417, y:4187}, {x:507, y:4307}, 
+-	{x:1364, y:4751}, {x:1612, y:4751}, {x:1876, y:4653}, {x:3568, y:3518}, 
+-	{x:3741, y:3405}, {x:3929, y:3367}, {x:4140, y:3390}, {x:4621, y:3751}, 
+-	{x:4666, y:3901}, {x:4621, y:4646}, {x:4584, y:4789}, {x:4471, y:4901}, 
+-	{x:4358, y:4901}, {x:4223, y:4804}, {x:4110, y:4691}, {x:4065, y:4593}, 
+-	{x:3982, y:4541}, {x:3884, y:4525}, {x:3771, y:4533}, {x:3658, y:4578}, 
+-	{x:3591, y:4676}, {x:3568, y:4796}, {x:3606, y:4939}, {x:3628, y:4984}, 
+-	{x:3884, y:5405}, {x:3929, y:5496}, {x:3959, y:5654}, {x:3944, y:6142}, 
+-	{x:3907, y:6218}, {x:3809, y:6263}, {x:3704, y:6248}, {x:3613, y:6157}, 
+-	{x:3305, y:5511}, {x:3154, y:5383}, {x:2966, y:5270}, {x:2756, y:5210}, 
+-	{x:2575, y:5180}, {x:2440, y:5240}, {x:1387, y:6030}, {x:1372, y:6157}, 
+-	{x:1432, y:6285}, {x:1974, y:6699}, {x:2199, y:6789}, {x:2523, y:6827}, 
+-	{x:3358, y:6819}, {x:3801, y:6684}, {x:4080, y:6436}, {x:4975, y:4947}, 
+-	{x:5073, y:4683}, {x:5125, y:4420}, {x:5133, y:2984}             // 回到起點線
+-    ],
+-    originalWidth: 5867,    // 請量度你圖片實際像素寬度
+-    originalHeight: 7009    // 請量度你圖片實際像素高度
+-  },
+-  {
+-	//5--------------------------------------------------------------------------   
+-    name: "Phoenix Grand Prix Circuit",
+-    bgImage: "track/Phoenix_Grand_Prix.png",                 // 你儲存為 suzuka.png
+-    start: { x: 1776, y: 5630 },            // 圈數檢測線（過主直道起點）
+-    playerStart: { x:1803, y:5882, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
+-    gridPositions: [                       // 11 個起跑位（由前到後）
+-      {x:1803, y:5632},  {x:1750, y:5662},
+-      {x:1803, y:5682},  {x:1750, y:5712},
+-      {x:1803, y:5732}, {x:1750, y:5762},
+-      {x:1803, y:5782}, {x:1750, y:5812},
+-      {x:1803, y:5832}, {x:1750, y:5862},
+-      {x:1803, y:5882}                     // 玩家位置（第11位）
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 1811, y: 5951 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 1880, y: 5622 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 1811, y: 5418 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 1811, y: 6000 }, // 從賽道駛入
+-	  { x: 1880, y: 5902 },
+-      { x: 1880, y: 5622 }, // <-- Pit Stop 停車點
+-      { x: 1880, y: 5521 },
+-      { x: 1880, y: 5400},
+-      { x: 1880, y: 5300 },
+-      { x: 1811, y: 5150 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-{x:1776,y:5630},{x:1776,y:3040},{x:1816,y:3010},{x:2548,y:3010},{x:2618,y:2970},{x:2618,y:2180},
+-{x:2558,y:2130},{x:2277,y:2130},{x:2207,y:2060},{x:2207,y:1030},{x:2107,y:950},{x:2016,y:1030},
+-{x:1976,y:1110},{x:1976,y:1320},{x:2087,y:1600},{x:2087,y:1880},{x:2077,y:2110},{x:1364,y:2550},
+-{x:1334,y:2600},{x:1334,y:4690},{x:1304,y:4760},{x:973,y:4760},{x:923,y:4810},{x:923,y:5540},
+-{x:953,y:5580},{x:1254,y:5580},{x:1344,y:5650},{x:1334,y:5990},{x:1424,y:6120},{x:1625,y:6160},
+-{x:1776,y:5990},{x:1776,y:5750} // 回到起點線
+-    ],
+-    originalWidth: 2940,    // 請量度你圖片實際像素寬度
+-    originalHeight: 7001    // 請量度你圖片實際像素高度
+-  },
+-  {
+-	//6--------------------------------------------------------------------------   
+-    name: "Yas Marina Circuit",
+-    bgImage: "track/Yas_Marina_Circuit.png",                 // 你儲存為 suzuka.png
+-    start: { x: 3753, y:2575 },            // 圈數檢測線（過主直道起點）
+-    playerStart: { x:3753, y:2825, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
+-    gridPositions: [                       // 11 個起跑位（由前到後）
+-      {x:3753, y:2575},  {x:3696, y:2602},
+-      {x:3753, y:2625},  {x:3696, y:2652},
+-      {x:3753, y:2675}, {x:3696, y:2702},
+-      {x:3753, y:2725}, {x:3696, y:2752},
+-      {x:3753, y:2775}, {x:3696, y:2802},
+-      {x:3753, y:2825}                     // 玩家位置（第11位）
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 3853, y: 3322 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 3782, y: 2078 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 3662, y: 1225 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 3917, y: 3316 }, // 從賽道駛入
+-      { x: 3830, y: 3180 },
+-	  { x: 3830, y: 2800 },
+-      { x: 3830, y: 2078 }, // <-- Pit Stop 停車點
+-      { x: 3830, y: 1470 },
+-	  { x: 3830, y: 1280 },
+-      { x: 3642, y: 1235 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-{x:3720,y:2543},{x:3706,y:1335},{x:3566,y:1229},{x:2962,y:1300},{x:2822,y:1370},{x:2576,y:1784},
+-{x:2365,y:1932},{x:1909,y:1813},{x:1474,y:1728},{x:568,y:1721},{x:407,y:1883},{x:540,y:1995},
+-{x:3952,y:3717},{x:4106,y:3773},{x:4127,y:3527},{x:4520,y:3443},{x:4822,y:3330},{x:5770,y:2403},
+-{x:6423,y:1440},{x:6437,y:1131},{x:6205,y:969},{x:5931,y:1025},{x:5784,y:1293},{x:5798,y:1932},
+-{x:5566,y:2283},{x:5447,y:2424},{x:5068,y:2466},{x:5012,y:2459},{x:4991,y:2094},{x:4935,y:2030},
+-{x:4682,y:1995},{x:4541,y:2030},{x:4499,y:2213},{x:4499,y:3000},{x:4429,y:3127},{x:3938,y:3337},
+-{x:3727,y:3260},{x:3720,y:2740}
+- // 回到起點線
+-    ],
+-    originalWidth: 7020,    // 請量度你圖片實際像素寬度
+-    originalHeight: 4111    // 請量度你圖片實際像素高度
+-  },
+-  {
+-	//7--------------------------------------------------------------------------   
+-    name: "Adelaide (long_route) Circuit",
+-    bgImage: "track/Adelaide_(long_route).png",                 // 你儲存為 suzuka.png
+-    start: { x:2157, y:5326 },            // 圈數檢測線（過主直道起點）
+-    playerStart: { x:2157, y:5576, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
+-    gridPositions: [                       // 11 個起跑位（由前到後）
+-      {x:2157, y:5326},  {x:2114, y:5350},
+-      {x:2157, y:5376},  {x:2114, y:5400},
+-      {x:2157, y:5426}, {x:2114, y:5450},
+-      {x:2157, y:5476}, {x:2114, y:5500},
+-      {x:2157, y:5526}, {x:2114, y:5600},
+-      {x:2157, y:5576}                     // 玩家位置（第11位）
+-    ],
+-	
+-	// =====================================
+-    // 新增: PIT 站相關座標和路徑
+-    // =====================================
+-    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
+-    pitEntry: { x: 2132, y: 6193 }, // 假設在直道左側
+-    // 2. Pit 站停車位座標 (車輛停下換胎的點)
+-    pitStop: { x: 2222, y: 5118 },  // 假設在這個位置停 3 秒
+-    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
+-    pitExit: { x: 2189, y: 4777 },
+-    
+-    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
+-    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
+-    pitWaypoints: [
+-      { x: 2142, y: 6193 }, // 從賽道駛入
+-      { x: 2180, y: 6168 },
+-	  { x: 2250, y: 5701 },
+-      { x: 2250, y: 5518 }, // <-- Pit Stop 停車點
+-      { x: 2250, y: 5276 },
+-	  { x: 2232, y: 5019 },
+-      { x: 2189, y: 4777 }  // Pit 出口 Waypoint
+-    ],
+-    // =====================================	
+-	
+-    waypoints: [
+-{x:2141,y:5353},{x:2141,y:4483},{x:2131,y:4333},{x:2041,y:4152},{x:1891,y:3852},{x:1131,y:3282},
+-{x:1050,y:3162},{x:1121,y:3062},{x:1301,y:2812},{x:1291,y:2661},{x:930,y:2361},{x:950,y:2251},
+-{x:1451,y:1581},{x:1501,y:1411},{x:1471,y:1240},{x:1661,y:880},{x:1771,y:850},{x:2692,y:1501},
+-{x:2832,y:1621},{x:3423,y:4913},{x:3343,y:5003},{x:3283,y:4953},{x:3062,y:4723},{x:2702,y:4643},
+-{x:2562,y:4753},{x:2462,y:5103},{x:2542,y:5704},{x:2482,y:5924},{x:2242,y:6274},{x:2111,y:6274},
+-{x:2141,y:5684}  // 回到起點線
+-    ],
+-    originalWidth: 4314,    // 請量度你圖片實際像素寬度
+-    originalHeight: 7005    // 請量度你圖片實際像素高度
+-  }
+-];
+-
+-// 一定要加這行！讓我們永遠有原始中心線可用
++// track.js
++var TRACKS = [
++  {
++	//1--------------------------------------------------------------------------  
++    name: "Shanghai Circuit",
++    bgImage: "track/china-2.webp",
++    thumbImage: "track/thumbs/china-2.webp",
++    start: { x: 1961, y:1712 },  // 圈數檢測線
++    playerStart: { x: 1949, y: 2157, angle: -Math.PI/2 },
++    gridPositions: [  // 11個AI車起跑位（可自訂）
++      {x:1949, y:1787}, {x:1981, y:1807}, {x:1949, y:1861}, {x:1981, y:1885},
++      {x:1949, y:1935}, {x:1981, y:1960}, {x:1949, y:2009}, {x:1981, y:2038},
++      {x:1949, y:2083}, {x:1981, y:2108}, {x:1949, y:2157}
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 1977, y: 3620 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 2160, y: 2031 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 2031, y: 1020 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 1977, y: 3620 }, // 從賽道駛入
++      { x: 2100, y: 2800 },
++	  { x: 2100, y: 2100 },
++      { x: 2100, y: 2031 }, // <-- Pit Stop 停車點
++      { x: 2100, y: 1974 },
++	  { x: 2100, y: 1474 },
++      { x: 1997, y: 1120 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++     {x:1961,y:705},{x:2140,y:417}, {x:2399,y:265}, {x:2695,y:258}, {x:2854,y:440}, 
++     {x:2793,y:622}, {x:2596,y:614}, {x:2429,y:690}, {x:2528,y:819}, {x:2778,y:834},
++     {x:2930,y:774},{x:3841,y:159}, {x:4031,y:144}, {x:5238,y:204}, {x:5284,y:326}, 
++     {x:5200,y:417}, {x:5018,y:553}, {x:3659,y:660}, {x:3469,y:796}, {x:3295,y:1016}, 
++     {x:3257,y:1305},{x:3310,y:1540}, {x:3545,y:1775}, {x:3780,y:2003}, {x:3818,y:2322}, 
++     {x:2953,y:3156},{x:3014,y:3331}, {x:3165,y:3452}, {x:3363,y:3422}, {x:5891,y:2610}, 
++     {x:5967,y:2504},{x:5800,y:2314}, {x:5914,y:2048}, {x:6157,y:2041}, {x:6362,y:2155}, 
++     {x:6491,y:2382},{x:6483,y:2686}, {x:6293,y:2906}, {x:417,y:5091}, {x:280,y:5008}, 
++     {x:364,y:4849},{x:660,y:4636}, {x:1890,y:4166}, {x:1936,y:4021}, {x:1961,y:1904}
++    ],
++    originalWidth: 7000,
++    originalHeight: 5312
++  },
++  {
++	//2-------------------------------------------------------------------------- 	  
++    name: "Le Mans Circuit",
++    bgImage: "track/Le_Mans_Circuit.webp",
++    thumbImage: "track/thumbs/Le_Mans_Circuit.webp",
++    start: { x:305, y:1876 },  // 圈數檢測線
++    playerStart: { x: 327, y: 2376, angle: -Math.PI/2 },
++    gridPositions: [  // 11個AI車起跑位（可自訂）
++      {x:327, y:1951}, {x:282, y:1994}, {x:327, y:2036}, {x:282, y:2079},
++      {x:327, y:2121}, {x:282, y:2164}, {x:327, y:2206}, {x:282, y:2249},
++      {x:327, y:2291}, {x:282, y:2334}, {x:327, y:2376}
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 339, y: 2676 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 460, y: 1600 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 374, y: 1347 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 339, y: 2676 }, // 從賽道駛入
++      { x: 450, y: 2400 },
++	  { x: 450, y: 1680 },
++      { x: 450, y: 1600 }, // <-- Pit Stop 停車點
++      { x: 450, y: 1550 },
++	  { x: 450, y: 1450 },
++      { x: 333, y: 1340 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++	{x:305, y:1360}, {x:330, y:1190}, {x:419, y:1104}, {x:546, y:1140}, {x:620, y:1218},
++	{x:656, y:1800}, {x:705, y:1868}, {x:763, y:1842}, {x:1561, y:1060}, {x:1691, y:1000},
++	{x:1751, y:880}, {x:2162, y:680}, {x:2242, y:420}, {x:2622, y:140}, {x:2772, y:120},
++	{x:2979, y:235}, {x:4881, y:5251}, {x:5034, y:6770}, {x:5034, y:6900}, {x:4854, y:6890},
++	{x:4063, y:6690}, {x:3283, y:6330}, {x:2772, y:5930}, {x:2702, y:5730}, {x:2362, y:5870},
++	{x:1611, y:4380}, {x:1481, y:4260}, {x:1351, y:4250}, {x:1171, y:4390}, {x:1030, y:4440},
++	{x:910, y:4330}, {x:770, y:3960}, {x:300, y:3640}, {x:305, y:1960}
++    ],
++    originalWidth: 5165,
++    originalHeight: 7000
++  },
++  {
++	 //3-------------------------------------------------------------------------- 
++    name: "Suzuka Circuit",
++    bgImage: "track/suzuka-6svg.webp",
++    thumbImage: "track/thumbs/suzuka-6svg.webp",                 // 你儲存為 suzuka.webp
++    start: { x: 540, y: 1977 },            // 圈數檢測線（過主直道起點）
++    playerStart: { x:560, y:2290, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
++    gridPositions: [                       // 11 個起跑位（由前到後）
++      {x:560, y:2052},  {x:525, y:2080},
++      {x:560, y:2098},  {x:525, y:2125},
++      {x:560, y:2143}, {x:525, y:2169},
++      {x:560, y:2192}, {x:525, y:2220},
++      {x:560, y:2240}, {x:525, y:2266},
++      {x:560, y:2290}                     // 玩家位置（第11位）
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 586, y: 2893 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 670, y: 1900 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 582, y: 1480 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 586, y: 2893 }, // 從賽道駛入
++      { x: 660, y: 2400 },
++	  { x: 660, y: 2100 },
++      { x: 660, y: 1900 }, // <-- Pit Stop 停車點
++      { x: 660, y: 1700},
++	  { x: 660, y: 1600},
++      { x: 579, y: 1480 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++
++    underpassIndices: { start: 33, end: 34 }, // The part going UNDER
++    bridgeIndices: { start: 53, end: 54 },    // The part going OVER
++	
++    waypoints: [
++    {x:540, y:2052},{x:540, y:1800}, {x:540, y:1500},  {x:540, y:1200},
++	{x:540, y:1000}, {x:520, y:840},{x:601, y:640},{x:731, y:530},{x:921, y:480},{x:1081, y:540},
++	{x:1132, y:670},{x:1112, y:980},{x:1112, y:1290},{x:1222, y:1420},{x:1302, y:1530},
++	{x:1302, y:1680},{x:1222, y:1910},{x:1202, y:2060},{x:1362, y:2240},{x:1502, y:2371},
++	{x:1502, y:2541},{x:1412, y:2631},{x:1112, y:2821},{x:1041, y:3021},{x:1122, y:3201},
++	{x:1272, y:3391},{x:1552, y:3521},{x:1853, y:3561},{x:2264, y:3491},{x:2524, y:3451},
++	{x:2795, y:3541},{x:2975, y:3701},{x:3015, y:3821},{x:2965, y:3951},{x:2574, y:4541},
++	{x:2234, y:4742},{x:2053, y:4832},{x:2133, y:4922},{x:2314, y:4912},{x:2815, y:4802},
++	{x:3185, y:4832},{x:3386, y:4952},{x:3746, y:5512},{x:3786, y:5772},{x:3726, y:5982},
++	{x:3596, y:6382},{x:3826, y:6602},{x:4067, y:6622},{x:4207, y:6492},{x:4237, y:6312},
++	{x:4107, y:5892},{x:3877, y:5402},{x:3566, y:5022},{x:2955, y:4151},{x:2704, y:3861},
++	{x:2333, y:3741},{x:1813, y:3741},{x:1362, y:3781},{x:1202, y:3621},{x:951, y:3571},
++	{x:711, y:3431},{x:561, y:2981},{x:540, y:2421}             // 回到起點線
++    ],
++    originalWidth: 4939,    // 請量度你圖片實際像素寬度
++    originalHeight: 7003    // 請量度你圖片實際像素高度
++  },
++  {
++	//4--------------------------------------------------------------------------   
++    name: "Brazil Interlagos Circuit",
++    bgImage: "track/Interlagos.webp",
++    thumbImage: "track/thumbs/Interlagos.webp",                 // 你儲存為 suzuka.webp
++    start: { x: 5131, y: 2912 },            // 圈數檢測線（過主直道起點）
++    playerStart: { x:5144, y:3252, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
++    gridPositions: [                       // 11 個起跑位（由前到後）
++      {x:5144, y:3002},  {x:5109, y:3036},
++      {x:5144, y:3052},  {x:5109, y:3086},
++      {x:5144, y:3102}, {x:5109, y:3136},
++      {x:5144, y:3152}, {x:5109, y:3186},
++      {x:5144, y:3202}, {x:5109, y:3236},
++      {x:5144, y:3252}                     // 玩家位置（第11位）
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 5160, y: 3799 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 5324, y: 2945 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 5189, y: 1502 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 5160, y: 3799 }, // 從賽道駛入
++      { x: 5300, y: 3400 },
++	  { x: 5300, y: 3100 },
++      { x: 5300, y: 2945 }, // <-- Pit Stop 停車點
++      { x: 5300, y: 2700 },
++	  { x: 5300, y: 1800 },
++      { x: 5187, y: 1502 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++	{x:5137, y:2931}, {x:5155, y:1066}, {x:5042, y:735}, {x:4937, y:645}, 
++	{x:4757, y:630}, {x:4478, y:773}, {x:4358, y:803}, {x:4215, y:728}, 
++	{x:4004, y:517}, {x:3794, y:352}, {x:3546, y:269}, {x:3290, y:231}, 
++	{x:3049, y:269}, {x:2899, y:344}, {x:2688, y:457}, {x:2530, y:652}, 
++	{x:454, y:3901}, {x:417, y:4037}, {x:417, y:4187}, {x:507, y:4307}, 
++	{x:1364, y:4751}, {x:1612, y:4751}, {x:1876, y:4653}, {x:3568, y:3518}, 
++	{x:3741, y:3405}, {x:3929, y:3367}, {x:4140, y:3390}, {x:4621, y:3751}, 
++	{x:4666, y:3901}, {x:4621, y:4646}, {x:4584, y:4789}, {x:4471, y:4901}, 
++	{x:4358, y:4901}, {x:4223, y:4804}, {x:4110, y:4691}, {x:4065, y:4593}, 
++	{x:3982, y:4541}, {x:3884, y:4525}, {x:3771, y:4533}, {x:3658, y:4578}, 
++	{x:3591, y:4676}, {x:3568, y:4796}, {x:3606, y:4939}, {x:3628, y:4984}, 
++	{x:3884, y:5405}, {x:3929, y:5496}, {x:3959, y:5654}, {x:3944, y:6142}, 
++	{x:3907, y:6218}, {x:3809, y:6263}, {x:3704, y:6248}, {x:3613, y:6157}, 
++	{x:3305, y:5511}, {x:3154, y:5383}, {x:2966, y:5270}, {x:2756, y:5210}, 
++	{x:2575, y:5180}, {x:2440, y:5240}, {x:1387, y:6030}, {x:1372, y:6157}, 
++	{x:1432, y:6285}, {x:1974, y:6699}, {x:2199, y:6789}, {x:2523, y:6827}, 
++	{x:3358, y:6819}, {x:3801, y:6684}, {x:4080, y:6436}, {x:4975, y:4947}, 
++	{x:5073, y:4683}, {x:5125, y:4420}, {x:5133, y:2984}             // 回到起點線
++    ],
++    originalWidth: 5867,    // 請量度你圖片實際像素寬度
++    originalHeight: 7009    // 請量度你圖片實際像素高度
++  },
++  {
++	//5--------------------------------------------------------------------------   
++    name: "Phoenix Grand Prix Circuit",
++    bgImage: "track/Phoenix_Grand_Prix.webp",
++    thumbImage: "track/thumbs/Phoenix_Grand_Prix.webp",                 // 你儲存為 suzuka.webp
++    start: { x: 1776, y: 5630 },            // 圈數檢測線（過主直道起點）
++    playerStart: { x:1803, y:5882, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
++    gridPositions: [                       // 11 個起跑位（由前到後）
++      {x:1803, y:5632},  {x:1750, y:5662},
++      {x:1803, y:5682},  {x:1750, y:5712},
++      {x:1803, y:5732}, {x:1750, y:5762},
++      {x:1803, y:5782}, {x:1750, y:5812},
++      {x:1803, y:5832}, {x:1750, y:5862},
++      {x:1803, y:5882}                     // 玩家位置（第11位）
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 1811, y: 5951 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 1880, y: 5622 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 1811, y: 5418 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 1811, y: 6000 }, // 從賽道駛入
++	  { x: 1880, y: 5902 },
++      { x: 1880, y: 5622 }, // <-- Pit Stop 停車點
++      { x: 1880, y: 5521 },
++      { x: 1880, y: 5400},
++      { x: 1880, y: 5300 },
++      { x: 1811, y: 5150 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++{x:1776,y:5630},{x:1776,y:3040},{x:1816,y:3010},{x:2548,y:3010},{x:2618,y:2970},{x:2618,y:2180},
++{x:2558,y:2130},{x:2277,y:2130},{x:2207,y:2060},{x:2207,y:1030},{x:2107,y:950},{x:2016,y:1030},
++{x:1976,y:1110},{x:1976,y:1320},{x:2087,y:1600},{x:2087,y:1880},{x:2077,y:2110},{x:1364,y:2550},
++{x:1334,y:2600},{x:1334,y:4690},{x:1304,y:4760},{x:973,y:4760},{x:923,y:4810},{x:923,y:5540},
++{x:953,y:5580},{x:1254,y:5580},{x:1344,y:5650},{x:1334,y:5990},{x:1424,y:6120},{x:1625,y:6160},
++{x:1776,y:5990},{x:1776,y:5750} // 回到起點線
++    ],
++    originalWidth: 2940,    // 請量度你圖片實際像素寬度
++    originalHeight: 7001    // 請量度你圖片實際像素高度
++  },
++  {
++	//6--------------------------------------------------------------------------   
++    name: "Yas Marina Circuit",
++    bgImage: "track/Yas_Marina_Circuit.webp",
++    thumbImage: "track/thumbs/Yas_Marina_Circuit.webp",                 // 你儲存為 suzuka.webp
++    start: { x: 3753, y:2575 },            // 圈數檢測線（過主直道起點）
++    playerStart: { x:3753, y:2825, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
++    gridPositions: [                       // 11 個起跑位（由前到後）
++      {x:3753, y:2575},  {x:3696, y:2602},
++      {x:3753, y:2625},  {x:3696, y:2652},
++      {x:3753, y:2675}, {x:3696, y:2702},
++      {x:3753, y:2725}, {x:3696, y:2752},
++      {x:3753, y:2775}, {x:3696, y:2802},
++      {x:3753, y:2825}                     // 玩家位置（第11位）
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 3853, y: 3322 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 3782, y: 2078 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 3662, y: 1225 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 3917, y: 3316 }, // 從賽道駛入
++      { x: 3830, y: 3180 },
++	  { x: 3830, y: 2800 },
++      { x: 3830, y: 2078 }, // <-- Pit Stop 停車點
++      { x: 3830, y: 1470 },
++	  { x: 3830, y: 1280 },
++      { x: 3642, y: 1235 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++{x:3720,y:2543},{x:3706,y:1335},{x:3566,y:1229},{x:2962,y:1300},{x:2822,y:1370},{x:2576,y:1784},
++{x:2365,y:1932},{x:1909,y:1813},{x:1474,y:1728},{x:568,y:1721},{x:407,y:1883},{x:540,y:1995},
++{x:3952,y:3717},{x:4106,y:3773},{x:4127,y:3527},{x:4520,y:3443},{x:4822,y:3330},{x:5770,y:2403},
++{x:6423,y:1440},{x:6437,y:1131},{x:6205,y:969},{x:5931,y:1025},{x:5784,y:1293},{x:5798,y:1932},
++{x:5566,y:2283},{x:5447,y:2424},{x:5068,y:2466},{x:5012,y:2459},{x:4991,y:2094},{x:4935,y:2030},
++{x:4682,y:1995},{x:4541,y:2030},{x:4499,y:2213},{x:4499,y:3000},{x:4429,y:3127},{x:3938,y:3337},
++{x:3727,y:3260},{x:3720,y:2740}
++ // 回到起點線
++    ],
++    originalWidth: 7020,    // 請量度你圖片實際像素寬度
++    originalHeight: 4111    // 請量度你圖片實際像素高度
++  },
++  {
++	//7--------------------------------------------------------------------------   
++    name: "Adelaide (long_route) Circuit",
++    bgImage: "track/Adelaide_(long_route).webp",
++    thumbImage: "track/thumbs/Adelaide_(long_route).webp",                 // 你儲存為 suzuka.webp
++    start: { x:2157, y:5326 },            // 圈數檢測線（過主直道起點）
++    playerStart: { x:2157, y:5576, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
++    gridPositions: [                       // 11 個起跑位（由前到後）
++      {x:2157, y:5326},  {x:2114, y:5350},
++      {x:2157, y:5376},  {x:2114, y:5400},
++      {x:2157, y:5426}, {x:2114, y:5450},
++      {x:2157, y:5476}, {x:2114, y:5500},
++      {x:2157, y:5526}, {x:2114, y:5600},
++      {x:2157, y:5576}                     // 玩家位置（第11位）
++    ],
++	
++	// =====================================
++    // 新增: PIT 站相關座標和路徑
++    // =====================================
++    // 1. Pit 站入口座標 (玩家/AI 進入 Pit Lane 的點)
++    pitEntry: { x: 2132, y: 6193 }, // 假設在直道左側
++    // 2. Pit 站停車位座標 (車輛停下換胎的點)
++    pitStop: { x: 2222, y: 5118 },  // 假設在這個位置停 3 秒
++    // 3. Pit 站出口座標 (玩家/AI 重回賽道的點)
++    pitExit: { x: 2189, y: 4777 },
++    
++    // 4. Pit 站自動駕駛 Waypoints (Pit Lane Path)
++    // 這是 AI 和玩家 Auto Drive 時需要遵循的路徑
++    pitWaypoints: [
++      { x: 2142, y: 6193 }, // 從賽道駛入
++      { x: 2180, y: 6168 },
++	  { x: 2250, y: 5701 },
++      { x: 2250, y: 5518 }, // <-- Pit Stop 停車點
++      { x: 2250, y: 5276 },
++	  { x: 2232, y: 5019 },
++      { x: 2189, y: 4777 }  // Pit 出口 Waypoint
++    ],
++    // =====================================	
++	
++    waypoints: [
++{x:2141,y:5353},{x:2141,y:4483},{x:2131,y:4333},{x:2041,y:4152},{x:1891,y:3852},{x:1131,y:3282},
++{x:1050,y:3162},{x:1121,y:3062},{x:1301,y:2812},{x:1291,y:2661},{x:930,y:2361},{x:950,y:2251},
++{x:1451,y:1581},{x:1501,y:1411},{x:1471,y:1240},{x:1661,y:880},{x:1771,y:850},{x:2692,y:1501},
++{x:2832,y:1621},{x:3423,y:4913},{x:3343,y:5003},{x:3283,y:4953},{x:3062,y:4723},{x:2702,y:4643},
++{x:2562,y:4753},{x:2462,y:5103},{x:2542,y:5704},{x:2482,y:5924},{x:2242,y:6274},{x:2111,y:6274},
++{x:2141,y:5684}  // 回到起點線
++    ],
++    originalWidth: 4314,    // 請量度你圖片實際像素寬度
++    originalHeight: 7005    // 請量度你圖片實際像素高度
++  }
++];
++
++// 一定要加這行！讓我們永遠有原始中心線可用
+ TRACKS.forEach(track => track._originalWaypoints = [...track.waypoints]);
+\ No newline at end of file
+diff --git a/CyberFormula_mini_review/index.html b/CyberFormula_mini_webp/index.html
+index ef4dc4a..551b3dd 100644
+--- a/CyberFormula_mini_review/index.html
++++ b/CyberFormula_mini_webp/index.html
+@@ -1420,7 +1420,7 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
+ </head>
+ <body>
+     <div id="titleScreen">
+-        <img id="titleLogo" src="Cyber_Formula.png" alt="Cyber Formula Logo">
++        <img id="titleLogo" src="Cyber_Formula.webp" alt="Cyber Formula Logo">
+         <h2>MINI RACE</h2>
+         <div id="checkered">
+             </div>
+@@ -1441,7 +1441,7 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
+     </div>
+     
+     <div id="mainMenu" class="menu">
+-		<img class="menu-logo" src="Cyber_Formula.png" alt="Cyber Formula Logo">
++		<img class="menu-logo" src="Cyber_Formula.webp" alt="Cyber Formula Logo">
+         <h1>MODE SELECT</h1>
+         <button class="btn" id="champBtn">CHAMPIONSHIP MODE</button>
+ 		<button class="btn" id="singleBtn">SINGLE MATCH</button>

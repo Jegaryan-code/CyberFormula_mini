@@ -10,24 +10,20 @@ const SPEED_UNIT_SCALE = 36 / 17;
 const MOVE_SCALE = WORLD_SPEED_SCALE / SPEED_UNIT_SCALE;
 let CARWIDTH = 120;
 let CARHEIGHT = 150;
-const grandstandImg = new Image();
-grandstandImg.src = 'track/grandstand.png'; // Make sure the path is correct 
-  
-// Pre-load Team Banners/Logos
-const teamLogos = {
-    "SUGO": new Image(),
-    "AOI": new Image(),
-    "UNION": new Image(),
-    "STORMZENDER": new Image(),
-    "MISSING": new Image(),
-    "OTHERS": new Image()
+// Phase 2 (WebP + loading): grandstand and team logos are loaded on demand
+// (when a race starts / when the pit boxes are drawn), not at page load.
+let grandstandImg = null;
+const TEAM_LOGO_PATHS = {
+    "SUGO": "team/sugo.webp",
+    "AOI": "team/aoi.webp",
+    "UNION": "team/union_savior.webp",
+    "STORMZENDER": "team/stormzender.webp",
+    "MISSING": "team/missing_link.webp",
+    "OTHERS": "team/single/Phoenix.webp"
 };
-teamLogos["SUGO"].src = "team/sugo.webp";
-teamLogos["AOI"].src = "team/aoi.webp";
-teamLogos["UNION"].src = "team/union_savior.webp";
-teamLogos["STORMZENDER"].src = "team/stormzender.webp";
-teamLogos["MISSING"].src = "team/missing_link.webp";
-teamLogos["OTHERS"].src = "team/single/Phoenix.webp";
+function getTeamLogo(key) {
+    return TEAM_LOGO_PATHS[key] ? getCachedImage(TEAM_LOGO_PATHS[key]) : null;
+}
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -45,11 +41,11 @@ let W = canvas.width;
 let H = canvas.height;
 
 const AI_AVATAR_MAP = [
-  {key: "asurada", img: "ai/AI_ASURADA.png", name: "ASURADA"},
-  {key: "garland", img: "ai/AI_Garland.png", name: "GARLAND"},
-  {key: "ogre", img: "ai/AI_OGRE.png", name: "OGRE" },
-  {key: "al-zard", img: "ai/AI_ZARD.png", name: "AL-ZARD"},
-  {key: "ex-zard", img: "ai/AI_ZARD.png", name: "EX-ZARD"}];
+  {key: "asurada", img: "ai/AI_ASURADA.webp", name: "ASURADA"},
+  {key: "garland", img: "ai/AI_Garland.webp", name: "GARLAND"},
+  {key: "ogre", img: "ai/AI_OGRE.webp", name: "OGRE" },
+  {key: "al-zard", img: "ai/AI_ZARD.webp", name: "AL-ZARD"},
+  {key: "ex-zard", img: "ai/AI_ZARD.webp", name: "EX-ZARD"}];
 
 let currentAIAvatarImg = new Image();
 let currentAIAvatarPath = '';
@@ -83,16 +79,16 @@ function getCachedImage(path) {
     return img;
 }
 function carVariantPath(spec, suffix) {
-    return spec.image.replace(/\.png$/i, '') + suffix;
+    return spec.image.replace(/\.webp$/i, '') + suffix;
 }
 function preloadCarImages(car) {
     if (!car || !car.spec || !car.spec.image) return;
     const spec = car.spec;
-    const suffixes = new Set(['.png']);
-    if (spec.hasAero) suffixes.add('_ABoost.png');
+    const suffixes = new Set(['.webp']);
+    if (spec.hasAero) suffixes.add('_ABoost.webp');
     if (spec.hasBoost) {
         const special = spec.image.toUpperCase().includes('OGRE');
-        suffixes.add((special || !spec.hasAero) ? '_Boost.png' : '_ABoost.png');
+        suffixes.add((special || !spec.hasAero) ? '_Boost.webp' : '_ABoost.webp');
     }
     suffixes.forEach(suffix => getCachedImage(carVariantPath(spec, suffix)));
 }
@@ -240,15 +236,14 @@ const DRIVER_DATA = {
     "Luisa":     { name: "M. A. LUSIA",    img: "driver/Luisa.webp" }
 };
 
-// 建立圖片快取物件 (解決 ReferenceError)
+// Phase 2: driver portraits load on demand (spec panel / radio / bubble /
+// race-start preload for the 11 entrants) instead of all 20 at page load.
 const driverImgCache = {};
-
-// 初始化並預載所有駕駛員圖片
-Object.keys(DRIVER_DATA).forEach(key => {
-    const img = new Image();
-    img.src = DRIVER_DATA[key].img;
-    driverImgCache[key] = img;
-});
+function getDriverImage(key) {
+    if (!key || !DRIVER_DATA[key]) return null;
+    if (!driverImgCache[key]) driverImgCache[key] = getCachedImage(DRIVER_DATA[key].img);
+    return driverImgCache[key];
+}
 
 const COMM_QUOTES = {
     "boost": ["Raising boost pressure!", "Boost ON!", "Go!!", "Full Power!"],
@@ -1369,11 +1364,10 @@ function followWaypoints(car) {
 
 function loadTrack(i)  {
   currentTrack = i;
-  trackImg = new Image();
-  trackImg.onload = () =>  {
-    setText(hudEls.hud, `TRACK: ${TRACKS[i].name}`);
-  };
-trackImg.src = TRACKS[i].bgImage;
+  // Cached: revisiting a track (championship loop / retry) does not refetch.
+  trackImg = getCachedImage(TRACKS[i].bgImage);
+  grandstandImg = getCachedImage('track/grandstand.webp');
+  setText(hudEls.hud, `TRACK: ${TRACKS[i].name}`);
 const t = TRACKS[i];
 const waypointsX = t.waypoints.map(w => w.x);
 const waypointsY = t.waypoints.map(w => w.y);
@@ -1401,12 +1395,12 @@ function openTrackSelect(m)  {
   TRACKS.forEach((t, i) =>  {
     const d = document.createElement('div');
     d.className = `track-card ${i === currentTrack ? 'selected' : ''}`;
-    d.innerHTML = `<img src="${t.bgImage}" loading="lazy" decoding="async" alt=""><br>${t.name}`;
+    d.innerHTML = `<img src="${t.thumbImage || t.bgImage}" loading="lazy" decoding="async" alt=""><br>${t.name}`;
     d.onclick = () =>  {
       currentTrack = i;
       grid.querySelectorAll('.track-card').forEach(c => c.classList.remove('selected'));
       d.classList.add('selected');
-      loadTrack(i);
+      // Full-size track image loads on race confirm, not on selection.
     };
   grid.appendChild(d);
 });
@@ -1454,7 +1448,7 @@ function updateCarSpecPanel(spec) {
   const baseName = (spec.image || "")
     .split("/")
     .pop()
-    .replace(".png", "")
+    .replace(".webp", "")
     .replace(/_/g, " ");
   nameElem.textContent = baseName;
   
@@ -1563,7 +1557,7 @@ function updateCarSpecPanel(spec) {
     const supportedTeams = ["sugo", "aoi", "union_savior", "stormzender", "missing_link"];
 
     if (teamKey && supportedTeams.includes(teamKey)) {
-      const logoPath = `team/${teamKey}.webp`;   // 你如用 .png 就改做 .png
+      const logoPath = `team/${teamKey}.webp`;   // 你如用 .webp 就改做 .webp
       teamLogo.style.display = "block";
       teamLogo.src = logoPath;
 
@@ -1657,7 +1651,7 @@ function buildCarList()  {
 
       const baseName = car.image
         .split('/').pop()
-        .replace('.png', '')
+        .replace('.webp', '')
         .replace(/_/g, ' ');
 
       const carName = document.createElement('p');
@@ -1818,6 +1812,9 @@ player.imageState = 'CIRCUIT';
 player.imagePath = player.spec ? player.spec.image : '';
 preloadCarImages(player);
 allCars.forEach(preloadCarImages);
+// Entrant driver portraits (radio / mini-bubble) ready before countdown ends.
+getDriverImage(player.spec && player.spec.driver);
+allCars.forEach(car => getDriverImage(car.spec && car.spec.driver));
 lastRankingUpdate = 0; // force a fresh ranking on the first frame
 
 const wps = TRACKS[currentTrack].waypoints;
@@ -2003,18 +2000,18 @@ function drawStartGrid(ctx, track, scale)  {
 ctx.restore();
 }
 
-// 只檢查 _ABoost.png（Aero Mode）
+// 只檢查 _ABoost.webp（Aero Mode）
 function getAeroImagePath(originalPath) {
   if (!originalPath || originalPath === 'null') return null;
-  const path = originalPath.replace(/\.png$/i, '') + '_ABoost.png';
+  const path = originalPath.replace(/\.webp$/i, '') + '_ABoost.webp';
   const cached = imageCache.get(path);
   return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
 }
 
-// 只檢查 _Boost.png（純 Boost）
+// 只檢查 _Boost.webp（純 Boost）
 function getBoostImagePath(originalPath) {
   if (!originalPath || originalPath === 'null') return null;
-  const path = originalPath.replace(/\.png$/i, '') + '_Boost.png';
+  const path = originalPath.replace(/\.webp$/i, '') + '_Boost.webp';
   const cached = imageCache.get(path);
   return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
 }
@@ -2070,15 +2067,15 @@ function switchCarImage(car, isCurrentlyBoosting = false) {
     const spec = car.spec;
     const isSpecialCar = spec.image.toUpperCase().includes("OGRE");
 
-    let targetSuffix = ".png";
+    let targetSuffix = ".webp";
     let currentModeName = "CIRCUIT";
 
     if (isCurrentlyBoosting && spec.hasBoost) {
-        targetSuffix = (isSpecialCar || !spec.hasAero) ? "_Boost.png" : "_ABoost.png";
+        targetSuffix = (isSpecialCar || !spec.hasAero) ? "_Boost.webp" : "_ABoost.webp";
         currentModeName = "BOOST";
     }
     else if (car.isAeroMode && spec.hasAero) {
-        targetSuffix = "_ABoost.png";
+        targetSuffix = "_ABoost.webp";
         currentModeName = "AERO";
     }
 
@@ -2395,7 +2392,7 @@ function drawCarMiniBubble(ctx, car) {
     ctx.arc(bx, by, radius, 0, Math.PI * 2);
     ctx.clip();
     
-    const img = driverImgCache[driverKey];
+    const img = getDriverImage(driverKey);
     if (img && img.complete && img.naturalWidth > 0) {
         ctx.drawImage(img, bx - radius, by - radius, radius * 2, radius * 2);
     } else {
@@ -2649,7 +2646,7 @@ function loop() {
                 ctx.strokeStyle = (i === 0) ? "#00ffff" : "#555";
                 ctx.lineWidth = 4;
                 ctx.strokeRect(currentX, currentY - boxH/2, boxW, boxH);
-                const logo = (i === 0) ? teamLogos[currentTeamKey] : null; 
+                const logo = (i === 0) ? getTeamLogo(currentTeamKey) : null; 
                 if (logo && logo.complete) ctx.drawImage(logo, currentX + (boxW/2 - 40), currentY - 40, 80, 80);
                 ctx.fillStyle = (i === 0) ? "#00ffff" : "#aaa";
                 ctx.font = "bold 20px Rajdhani";
@@ -2659,7 +2656,7 @@ function loop() {
     }
 
     // --- [第 3 層：裝飾與環境 (看台)] ---
-    if (grandstandImg.complete) {
+    if (grandstandImg && grandstandImg.complete && grandstandImg.naturalWidth) {
         const startY = trackData.start.y * SCALE - 1000;
         const startX = trackData.start.x * SCALE - 700;
         for(let i = 0; i < 4; i++) ctx.drawImage(grandstandImg, startX, startY + (i * grandstandImg.height * 0.45));
@@ -3873,7 +3870,7 @@ if (gameState !== "title")  {
 
 if (gameState === 'racing') {
 	const currentCarSpec = CARSPECS[selectedCar];
-	const rawName = currentCarSpec.image.split('/').pop().replace('.png', '').replace(/_/g, ' ');
+	const rawName = currentCarSpec.image.split('/').pop().replace('.webp', '').replace(/_/g, ' ');
 	const carNameLower = rawName.toLowerCase();
 
 	updateAIAvatarByCarName(carNameLower);
@@ -4180,7 +4177,7 @@ if (gameState !== 'title')  {
     updateAeroMode(car, false); 
     
     // 2. 根據 Boost 狀態切換圖片
-    // 就算沒有 AERO 的車，開 Boost 時也會嘗試換成 _Boost.png
+    // 就算沒有 AERO 的車，開 Boost 時也會嘗試換成 _Boost.webp
     switchCarImage(car, car.isBoosting); 
     // 視覺特效：AERO、BOOST 或正在 Slipstream 都要噴氣流
     if (car.isAeroMode || car.isBoosting || car.isDrafting) {
@@ -4251,8 +4248,10 @@ document.getElementById('confirmTrackBtn').onclick = () =>  {
 
 document.getElementById('confirmBtn').onclick = () =>  {
   document.getElementById('carMenu').classList.remove('active');
-  playerCarImg.src = CARSPECS[selectedCar].image;
-  playerCarImg.onload = startRace;
+  loadTrack(currentTrack);
+  playerCarImg = getCachedImage(CARSPECS[selectedCar].image);
+  if (playerCarImg.complete && playerCarImg.naturalWidth) startRace();
+  else playerCarImg.onload = startRace;
 };
 
 document.getElementById('backToMenuBtn').onclick = () =>  {
@@ -4356,7 +4355,8 @@ if (boostBtn) {
         keys['Space'] = false;  // 放開 Space
     }, {passive: false});
 }
-loadTrack(0);
+// Phase 2: do not load a full-size track image at page load; the selected
+// track loads when the player confirms their car (see confirmBtn).
 if (!raceFinished)  {
   requestAnimationFrame(loop);
 }

@@ -3,7 +3,8 @@ var TRACKS = [
   {
 	//1--------------------------------------------------------------------------  
     name: "Shanghai Circuit",
-    bgImage: "track/china-2.png",
+    bgImage: "track/china-2.webp",
+    thumbImage: "track/thumbs/china-2.webp",
     start: { x: 1961, y:1712 },  // 圈數檢測線
     playerStart: { x: 1949, y: 2157, angle: -Math.PI/2 },
     gridPositions: [  // 11個AI車起跑位（可自訂）
@@ -52,7 +53,8 @@ var TRACKS = [
   {
 	//2-------------------------------------------------------------------------- 	  
     name: "Le Mans Circuit",
-    bgImage: "track/Le_Mans_Circuit.png",
+    bgImage: "track/Le_Mans_Circuit.webp",
+    thumbImage: "track/thumbs/Le_Mans_Circuit.webp",
     start: { x:305, y:1876 },  // 圈數檢測線
     playerStart: { x: 327, y: 2376, angle: -Math.PI/2 },
     gridPositions: [  // 11個AI車起跑位（可自訂）
@@ -99,7 +101,8 @@ var TRACKS = [
   {
 	 //3-------------------------------------------------------------------------- 
     name: "Suzuka Circuit",
-    bgImage: "track/suzuka-6svg.png",                 // 你儲存為 suzuka.png
+    bgImage: "track/suzuka-6svg.webp",
+    thumbImage: "track/thumbs/suzuka-6svg.webp",                 // 你儲存為 suzuka.webp
     start: { x: 540, y: 1977 },            // 圈數檢測線（過主直道起點）
     playerStart: { x:560, y:2290, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
     gridPositions: [                       // 11 個起跑位（由前到後）
@@ -158,7 +161,8 @@ var TRACKS = [
   {
 	//4--------------------------------------------------------------------------   
     name: "Brazil Interlagos Circuit",
-    bgImage: "track/Interlagos.png",                 // 你儲存為 suzuka.png
+    bgImage: "track/Interlagos.webp",
+    thumbImage: "track/thumbs/Interlagos.webp",                 // 你儲存為 suzuka.webp
     start: { x: 5131, y: 2912 },            // 圈數檢測線（過主直道起點）
     playerStart: { x:5144, y:3252, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
     gridPositions: [                       // 11 個起跑位（由前到後）
@@ -219,7 +223,8 @@ var TRACKS = [
   {
 	//5--------------------------------------------------------------------------   
     name: "Phoenix Grand Prix Circuit",
-    bgImage: "track/Phoenix_Grand_Prix.png",                 // 你儲存為 suzuka.png
+    bgImage: "track/Phoenix_Grand_Prix.webp",
+    thumbImage: "track/thumbs/Phoenix_Grand_Prix.webp",                 // 你儲存為 suzuka.webp
     start: { x: 1776, y: 5630 },            // 圈數檢測線（過主直道起點）
     playerStart: { x:1803, y:5882, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
     gridPositions: [                       // 11 個起跑位（由前到後）
@@ -268,7 +273,8 @@ var TRACKS = [
   {
 	//6--------------------------------------------------------------------------   
     name: "Yas Marina Circuit",
-    bgImage: "track/Yas_Marina_Circuit.png",                 // 你儲存為 suzuka.png
+    bgImage: "track/Yas_Marina_Circuit.webp",
+    thumbImage: "track/thumbs/Yas_Marina_Circuit.webp",                 // 你儲存為 suzuka.webp
     start: { x: 3753, y:2575 },            // 圈數檢測線（過主直道起點）
     playerStart: { x:3753, y:2825, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
     gridPositions: [                       // 11 個起跑位（由前到後）
@@ -319,7 +325,8 @@ var TRACKS = [
   {
 	//7--------------------------------------------------------------------------   
     name: "Adelaide (long_route) Circuit",
-    bgImage: "track/Adelaide_(long_route).png",                 // 你儲存為 suzuka.png
+    bgImage: "track/Adelaide_(long_route).webp",
+    thumbImage: "track/thumbs/Adelaide_(long_route).webp",                 // 你儲存為 suzuka.webp
     start: { x:2157, y:5326 },            // 圈數檢測線（過主直道起點）
     playerStart: { x:2157, y:5576, angle: -Math.PI/2 },  // 玩家起跑位（最尾）
     gridPositions: [                       // 11 個起跑位（由前到後）
