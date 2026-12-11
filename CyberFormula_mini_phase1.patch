@@ -1,0 +1,983 @@
+diff --git a/game.js b/game.js
+index 63d7556..e0f8210 100644
+--- a/game.js
++++ b/game.js
+@@ -52,6 +52,7 @@ const AI_AVATAR_MAP = [
+   {key: "ex-zard", img: "ai/AI_ZARD.png", name: "EX-ZARD"}];
+ 
+ let currentAIAvatarImg = new Image();
++let currentAIAvatarPath = '';
+ let currentAIName = "";
+ const dashCanvas = document.getElementById('dashboardCanvas');
+ const dashCtx = dashCanvas.getContext('2d');
+@@ -63,6 +64,67 @@ lap = 0, totalLaps = 5, raceFinished = false, currentTrack = 0;
+ let boostParticles = [];
+ let tireMarks = [];
+ let dustParticles = [];
++
++// ===== Phase-1 performance helpers =====
++// Cache every Image by its relative path. The old code compared a relative
++// path (with spaces, e.g. "1. SUGO/...") against img.src, which the browser
++// returns URL-encoded/absolute, so the comparison almost never matched and
++// a new Image was created nearly every frame for every AI car.
++const imageCache = new Map();
++function getCachedImage(path) {
++    if (!path) return null;
++    let img = imageCache.get(path);
++    if (!img) {
++        img = new Image();
++        img.decoding = 'async';
++        img.src = path;
++        imageCache.set(path, img);
++    }
++    return img;
++}
++function carVariantPath(spec, suffix) {
++    return spec.image.replace(/\.png$/i, '') + suffix;
++}
++function preloadCarImages(car) {
++    if (!car || !car.spec || !car.spec.image) return;
++    const spec = car.spec;
++    const suffixes = new Set(['.png']);
++    if (spec.hasAero) suffixes.add('_ABoost.png');
++    if (spec.hasBoost) {
++        const special = spec.image.toUpperCase().includes('OGRE');
++        suffixes.add((special || !spec.hasAero) ? '_Boost.png' : '_ABoost.png');
++    }
++    suffixes.forEach(suffix => getCachedImage(carVariantPath(spec, suffix)));
++}
++// Hot-path DOM cache (looked up once; script runs on DOMContentLoaded).
++const hudEls = {};
++['hud','lapHud','posHud','lapTimerDisplay','bestLapDisplay','boostBar','modeHUD','modeText',
++ 'radioHUD','radioDriverName','radioDriverImg','radioText','rankingList','rightUI','mobileControls',
++ 'rankingHUD','lapTimerHUD','quitBtn','pitHudPrompt','tireMonitorContainer','countdown',
++ 'gameOverText','gameOverScreen'].forEach(id => { hudEls[id] = document.getElementById(id); });
++function setText(el, value) {
++    if (el && el._lastText !== value) { el._lastText = value; el.textContent = value; }
++}
++function setDisplay(el, value) {
++    if (el && el._lastDisplay !== value) { el._lastDisplay = value; el.style.display = value; }
++}
++let frameCount = 0;
++let lastRankingUpdate = 0;
++let lastRankingHtml = '';
++let lastModeHudKey = '';
++let lastRadioKey = '';
++let lastBoostBarKey = '';
++const PARTICLE_CAPS = { boost: 900, dust: 700, tireMarks: 500 };
++function compactInPlace(arr, cap, updateFn) {
++    // Drop oldest excess first, then compact without allocating a new array.
++    if (arr.length > cap) arr.splice(0, arr.length - cap);
++    let write = 0;
++    for (let read = 0; read < arr.length; read++) {
++        const item = arr[read];
++        if (updateFn(item)) arr[write++] = item;
++    }
++    arr.length = write;
++}
+ let wantsToPit = false;
+ let playerAutoDriving = false;
+ let playerPitWaypointIndex = 0;
+@@ -243,26 +305,32 @@ function requestComm(driverKey, type) {
+ }
+ 
+ function resizeCanvas() {
+-    const dpr = window.devicePixelRatio || 1;
++    // Cap DPR: a DPR-3 phone otherwise renders 9x the CSS pixels.
++    // Mobile (coarse pointer / narrow) max 1.75, desktop max 2.
++    const isMobileLike = window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 768;
++    const dpr = Math.min(window.devicePixelRatio || 1, isMobileLike ? 1.75 : 2);
+     const cssW = window.innerWidth;
+     const cssH = window.innerHeight;
+-    
+-    // Scale for high resolution screens
+-    canvas.width = cssW * dpr;
+-    canvas.height = cssH * dpr;
++    const targetW = Math.round(cssW * dpr);
++    const targetH = Math.round(cssH * dpr);
++    if (canvas.width !== targetW || canvas.height !== targetH) {
++        canvas.width = targetW;
++        canvas.height = targetH;
++    }
+     W = cssW;
+     H = cssH;
+-    
+     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+-	
+-    // Resize Tire Monitor internal resolution
+-    const tireContainer = document.getElementById('tireMonitorContainer');
++
++    const tireContainer = hudEls.tireMonitorContainer;
+     if (tireMonitorCanvas && tireContainer) {
+         const rect = tireContainer.getBoundingClientRect();
+-        const dpr = window.devicePixelRatio || 1;
+-        tireMonitorCanvas.width = rect.width * dpr;
+-        tireMonitorCanvas.height = rect.height * dpr;
+-    }	
++        const tw = Math.round(rect.width * dpr);
++        const th = Math.round(rect.height * dpr);
++        if (tw > 0 && th > 0 && (tireMonitorCanvas.width !== tw || tireMonitorCanvas.height !== th)) {
++            tireMonitorCanvas.width = tw;
++            tireMonitorCanvas.height = th;
++        }
++    }
+ }
+ 
+ window.addEventListener('resize', resizeCanvas);
+@@ -612,55 +680,63 @@ function drawSandBackground(ctx)  {
+ ctx.restore();
+ }
+ 
+-function drawCurrentTrackRoad(ctx) {
++let roadPathCache = { track: -1, path: null };
++function getRoadPath() {
++    if (roadPathCache.track !== currentTrack || !roadPathCache.path) {
++        const wps = TRACKS[currentTrack].waypoints;
++        const path = new Path2D();
++        path.moveTo(wps[0].x * SCALE, wps[0].y * SCALE);
++        for (let i = 1; i < wps.length; i++) path.lineTo(wps[i].x * SCALE, wps[i].y * SCALE);
++        path.closePath();
++        roadPathCache = { track: currentTrack, path };
++    }
++    return roadPathCache.path;
++}
++function drawCurrentTrackRoad(ctx, camX, camY) {
+     const t = TRACKS[currentTrack];
+     const wps = t.waypoints;
+     if (!wps || !wps.length) return;
++    const path = getRoadPath();
+ 
+     ctx.save();
++    // Clip all the very wide strokes to the visible world rect (+ margin for
++    // the widest stroke) so the rasteriser only touches on-screen pixels.
++    if (camX !== undefined && camY !== undefined) {
++        const halfW = (W / 2) / CAMERA_ZOOM + 1000;
++        const halfH = (H / 2) / CAMERA_ZOOM + 1000;
++        ctx.beginPath();
++        ctx.rect(camX - halfW, camY - halfH, halfW * 2, halfH * 2);
++        ctx.clip();
++    }
+     ctx.lineJoin = "round";
+     ctx.lineCap = "butt";
+ 
+-    ctx.beginPath();
+-    ctx.moveTo(wps[0].x * SCALE, wps[0].y * SCALE);
+-    for (let i = 1; i < wps.length; i++) {
+-        ctx.lineTo(wps[i].x * SCALE, wps[i].y * SCALE);
+-    }
+-
+-ctx.closePath();
+-ctx.lineWidth = 720;
+-ctx.strokeStyle = '#000000';
+-ctx.stroke();
+-ctx.lineWidth = 700;
+-ctx.strokeStyle = '#d32f2f';
+-ctx.stroke();
+-ctx.lineWidth = 700;
+-ctx.strokeStyle = '#ffffff';
+-ctx.setLineDash([50, 50]);
+-ctx.lineDashOffset = -Date.now() / 20;
+-ctx.stroke();
+-ctx.setLineDash([]);
+-ctx.lineWidth = 550;
+-ctx.strokeStyle = '#555555';
+-ctx.stroke();
+-ctx.lineWidth = 6;
+-ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+-ctx.setLineDash([80, 100]);
+-ctx.stroke();
+-ctx.restore();
+-
+-ctx.save();
+-ctx.lineWidth = 350 * SCALE; // 非常寬
+-ctx.strokeStyle = 'rgba(0, 0, 0, 0.05)'; // 淡淡的黑色影子
+-ctx.beginPath();
+-ctx.moveTo(wps[0].x * SCALE, wps[0].y * SCALE);
+-for (let i = 1; i < wps.length; i++) {
+-    ctx.lineTo(wps[i].x * SCALE, wps[i].y * SCALE);
+-}
+-ctx.closePath();
+-ctx.stroke();
+-ctx.restore();
+-
++    ctx.lineWidth = 720;
++    ctx.strokeStyle = '#000000';
++    ctx.stroke(path);
++    ctx.lineWidth = 700;
++    ctx.strokeStyle = '#d32f2f';
++    ctx.stroke(path);
++    ctx.lineWidth = 700;
++    ctx.strokeStyle = '#ffffff';
++    ctx.setLineDash([50, 50]);
++    ctx.lineDashOffset = -Date.now() / 20;
++    ctx.stroke(path);
++    ctx.setLineDash([]);
++    ctx.lineWidth = 550;
++    ctx.strokeStyle = '#555555';
++    ctx.stroke(path);
++    ctx.lineWidth = 6;
++    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
++    ctx.setLineDash([80, 100]);
++    ctx.stroke(path);
++    ctx.setLineDash([]);
++
++    // Soft outer shadow (kept, but now clipped to the viewport above).
++    ctx.lineWidth = 350 * SCALE;
++    ctx.strokeStyle = 'rgba(0, 0, 0, 0.05)';
++    ctx.stroke(path);
++    ctx.restore();
+ }
+ 
+ function drawCyberOverlay(ctx) {
+@@ -1073,61 +1149,59 @@ function updateAIAvatarByCarName(carName)  {
+   const nameLower = carName.toLowerCase();
+   for (const ai of AI_AVATAR_MAP)  {
+     if (nameLower.includes(ai.key))  {
+-      if (currentAIAvatarImg.src !== ai.img)  {
+-        currentAIAvatarImg = new Image();
+-        currentAIAvatarImg.src = ai.img;
++      if (currentAIAvatarPath !== ai.img)  {
++        currentAIAvatarPath = ai.img;
++        currentAIAvatarImg = getCachedImage(ai.img);
+         currentAIName = ai.name;
+       }
+-    return;
++      return;
++    }
+   }
+-}
+-currentAIName = "AI";
++  currentAIName = "AI";
+ }
+ 
++let minimapPathCache = { key: '', path: null };
+ function drawMinimap()  {
+   miniCtx.clearRect(0, 0, MW, MH);
+   const t = TRACKS[currentTrack];
++  const cacheKey = currentTrack + '|' + mapScale + '|' + mapOffsetX + '|' + mapOffsetY;
++  if (minimapPathCache.key !== cacheKey) {
++    const wps = t.waypoints;
++    const path = new Path2D();
++    if (wps.length > 0) {
++      path.moveTo(wps[0].x * SCALE * mapScale + mapOffsetX, wps[0].y * SCALE * mapScale + mapOffsetY);
++      for (let i = 1; i < wps.length; i++) {
++        path.lineTo(wps[i].x * SCALE * mapScale + mapOffsetX, wps[i].y * SCALE * mapScale + mapOffsetY);
++      }
++      path.closePath();
++    }
++    minimapPathCache = { key: cacheKey, path };
++  }
+   miniCtx.save();
+   miniCtx.lineWidth = 4;
+   miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+   miniCtx.lineJoin = 'round';
+   miniCtx.lineCap = 'round';
+-  const wps = t.waypoints;
+-  if (wps.length > 0)  {
++  miniCtx.stroke(minimapPathCache.path);
++  miniCtx.restore();
++  const pointSize = 5;
++  for (let i = 0; i <= allCars.length; i++) {
++    const car = i < allCars.length ? allCars[i] : player;
++    if (!car) continue;
++    const miniX = car.x * mapScale + mapOffsetX;
++    const miniY = car.y * mapScale + mapOffsetY;
++    miniCtx.fillStyle = (car === player) ? 'red' : 'yellow';
+     miniCtx.beginPath();
+-    miniCtx.moveTo(
+-    wps[0].x * SCALE * mapScale + mapOffsetX,
+-    wps[0].y * SCALE * mapScale + mapOffsetY
+-    );
+-    for (let i = 1;
+-    i < wps.length;
+-    i++)  {
+-      miniCtx.lineTo(
+-      wps[i].x * SCALE * mapScale + mapOffsetX,
+-      wps[i].y * SCALE * mapScale + mapOffsetY
+-      );
++    miniCtx.arc(miniX, miniY, pointSize, 0, Math.PI * 2);
++    miniCtx.fill();
++    if (car === player) {
++      miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
++      miniCtx.lineWidth = 1.5;
++      miniCtx.stroke();
+     }
+-  miniCtx.closePath();
+-  miniCtx.stroke();
+-}
+-miniCtx.restore();
+-const carsToDraw = [...allCars, player];
+-const pointSize = 5;
+-carsToDraw.forEach(car =>  {
+-  const miniX = car.x * mapScale + mapOffsetX;
+-  const miniY = car.y * mapScale + mapOffsetY;
+-  miniCtx.fillStyle = (car === player) ? 'red' : 'yellow';
+-  miniCtx.beginPath();
+-  miniCtx.arc(miniX, miniY, pointSize, 0, Math.PI * 2);
+-  miniCtx.fill();
+-  if (car === player)  {
+-    miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+-    miniCtx.lineWidth = 1.5;
+-    miniCtx.stroke();
+   }
+-});
+ }
+- 
++
+ function checkCollisions(car1, car2)  {
+     const level1 = isCarOnBridge(car1) ? 1 : 0;
+     const level2 = isCarOnBridge(car2) ? 1 : 0;	
+@@ -1297,7 +1371,7 @@ function loadTrack(i)  {
+   currentTrack = i;
+   trackImg = new Image();
+   trackImg.onload = () =>  {
+-    document.getElementById('hud').textContent = `TRACK: ${TRACKS[i].name}`;
++    setText(hudEls.hud, `TRACK: ${TRACKS[i].name}`);
+   };
+ trackImg.src = TRACKS[i].bgImage;
+ const t = TRACKS[i];
+@@ -1327,7 +1401,7 @@ function openTrackSelect(m)  {
+   TRACKS.forEach((t, i) =>  {
+     const d = document.createElement('div');
+     d.className = `track-card ${i === currentTrack ? 'selected' : ''}`;
+-    d.innerHTML = `<img src="${t.bgImage}"><br>${t.name}`;
++    d.innerHTML = `<img src="${t.bgImage}" loading="lazy" decoding="async" alt=""><br>${t.name}`;
+     d.onclick = () =>  {
+       currentTrack = i;
+       grid.querySelectorAll('.track-card').forEach(c => c.classList.remove('selected'));
+@@ -1576,6 +1650,8 @@ function buildCarList()  {
+       li.setAttribute('data-index', car.index);
+ 
+       const img = document.createElement('img');
++      img.loading = 'lazy';
++      img.decoding = 'async';
+       img.src = car.image;
+       img.alt = car.image;
+ 
+@@ -1669,8 +1745,7 @@ if (mode === 'championship'|| mode === 'single')  {
+   }
+ 
+ chosen.forEach((idx, i) =>  {
+-  const img = new Image();
+-  img.src = CARSPECS[idx].image;
++  const img = getCachedImage(CARSPECS[idx].image);
+   const p = t.gridPositions[i];
+   allCars.push({
+     isAI: true,
+@@ -1682,6 +1757,8 @@ chosen.forEach((idx, i) =>  {
+     speed: 0,
+     spec: CARSPECS[idx],
+     img: img,
++    imageState: 'CIRCUIT',
++    imagePath: CARSPECS[idx].image,
+ 
+     // 導航用
+     waypointIndex: 0,
+@@ -1737,6 +1814,12 @@ player = {
+   prevY: playerGridPos.y * SCALE
+ };
+ 
++player.imageState = 'CIRCUIT';
++player.imagePath = player.spec ? player.spec.image : '';
++preloadCarImages(player);
++allCars.forEach(preloadCarImages);
++lastRankingUpdate = 0; // force a fresh ranking on the first frame
++
+ const wps = TRACKS[currentTrack].waypoints;
+ 
+ // 起步點附近作為 ranking 起點
+@@ -1772,7 +1855,7 @@ totalLaps = 5;
+ raceFinished = false;
+ player.prevY = player.y;
+ if (!playerAutoDriving && !inPit) {
+-document.getElementById('lapHud').textContent = `LAP 0/${totalLaps}`;
++setText(hudEls.lapHud, `LAP 0/${totalLaps}`);
+ }
+ const countdownElement = document.getElementById('countdown');
+ if (countdownElement)  {
+@@ -1840,41 +1923,16 @@ function emitAeroAirflow(car) {
+   }
+ }
+ 
+-const carBaseImageCache = {};
+-
+ function getBaseCarImage(spec) {
+     if (!spec || !spec.image) return null;
+-    if (!carBaseImageCache[spec.image]) {
+-        const img = new Image();
+-        img.src = spec.image;   // 例如 "2. AOI/Ogre.png"
+-        carBaseImageCache[spec.image] = img;
+-    }
+-    return carBaseImageCache[spec.image];
++    return getCachedImage(spec.image);
+ }
+ 
+-// 在主要 loop 或 update 邏輯中，每幀檢查並切換圖片
++// Kept for compatibility; now delegates to the state-based switcher, which
++// is a no-op when a car's mode has not changed.
+ function updateCarImages() {
+-  if (!aeroModeActive) return;
+-  
+-  // Player 車
+-  if (player && player.img && player.spec && player.spec.image) {
+-    const boostPath = getBoostImagePath(player.spec.image);
+-    if (boostPath !== player.img.src) {
+-      player.img = new Image();
+-      player.img.src = boostPath;
+-    }
+-  }
+-  
+-  // 所有 AI 車
+-  allCars.forEach(car => {
+-    if (car.img && car.spec && car.spec.image) {
+-      const boostPath = getBoostImagePath(car.spec.image);
+-      if (boostPath !== car.img.src) {
+-        car.img = new Image();
+-        car.img.src = boostPath;
+-      }
+-    }
+-  });
++  if (player) switchCarImage(player, isBoosting);
++  allCars.forEach(car => switchCarImage(car, !!car.isBoosting));
+ }
+ 
+ function emitMoveDustForCar(car) {
+@@ -1948,23 +2006,17 @@ ctx.restore();
+ // 只檢查 _ABoost.png（Aero Mode）
+ function getAeroImagePath(originalPath) {
+   if (!originalPath || originalPath === 'null') return null;
+-  const basePath = originalPath.replace(/\.png$/i, '');
+-  const aeroPath = basePath + '_ABoost.png';
+-  
+-  const testImg = new Image();
+-  testImg.src = aeroPath;
+-  return (testImg.complete && testImg.naturalWidth > 0) ? aeroPath : null;
++  const path = originalPath.replace(/\.png$/i, '') + '_ABoost.png';
++  const cached = imageCache.get(path);
++  return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
+ }
+ 
+ // 只檢查 _Boost.png（純 Boost）
+ function getBoostImagePath(originalPath) {
+   if (!originalPath || originalPath === 'null') return null;
+-  const basePath = originalPath.replace(/\.png$/i, '');
+-  const boostPath = basePath + '_Boost.png';
+-  
+-  const testImg = new Image();
+-  testImg.src = boostPath;
+-  return (testImg.complete && testImg.naturalWidth > 0) ? boostPath : null;
++  const path = originalPath.replace(/\.png$/i, '') + '_Boost.png';
++  const cached = imageCache.get(path);
++  return (cached && cached.complete && cached.naturalWidth > 0) ? path : null;
+ }
+ 
+ // 3. Aero/Circuit Mode 判斷
+@@ -2013,45 +2065,38 @@ function updateAeroMode(car, isPlayer) {
+ 
+ // 4. 動態切換車輛圖片
+ function switchCarImage(car, isCurrentlyBoosting = false) {
+-    if (!car.spec || !car.spec.image) return;
++    if (!car || !car.spec || !car.spec.image) return;
+ 
+     const spec = car.spec;
+-    const originalPath = spec.image;
+-    const basePath = originalPath.replace(/\.png$/i, '');
+-    const isSpecialCar = originalPath.toUpperCase().includes("OGRE");
++    const isSpecialCar = spec.image.toUpperCase().includes("OGRE");
+ 
+     let targetSuffix = ".png";
+-    let currentModeName = "CIRCUIT"; 
++    let currentModeName = "CIRCUIT";
+ 
+     if (isCurrentlyBoosting && spec.hasBoost) {
+         targetSuffix = (isSpecialCar || !spec.hasAero) ? "_Boost.png" : "_ABoost.png";
+         currentModeName = "BOOST";
+-    } 
++    }
+     else if (car.isAeroMode && spec.hasAero) {
+         targetSuffix = "_ABoost.png";
+         currentModeName = "AERO";
+     }
+ 
+-    const targetSrc = basePath + targetSuffix;
+-
+-    if (car.img) {
+-        if (car === player) {
+-            // 只有當「真正進入比賽」後，且模式發生切換時才震動
+-            if (gameState === 'racing' && lastPlayerMode !== "" && lastPlayerMode !== currentModeName) {
+-                if (player.speed > 10) {
+-                    player.transformShake = 12; // 給予固定 12 幀的震動
+-                }
++    if (car === player) {
++        if (gameState === 'racing' && lastPlayerMode !== "" && lastPlayerMode !== currentModeName) {
++            if (player.speed > 10) {
++                player.transformShake = 12;
+             }
+-            lastPlayerMode = currentModeName; // 更新紀錄
+-        }
+-
+-        const currentSrc = car.img.src;
+-        if (!currentSrc.endsWith(targetSrc)) {
+-            let tempImg = new Image();
+-            tempImg.src = targetSrc;
+-            tempImg.onload = () => { car.img.src = targetSrc; };
+         }
++        lastPlayerMode = currentModeName;
+     }
++
++    const targetSrc = carVariantPath(spec, targetSuffix);
++    // State check first: this is the hot path (every car, every frame).
++    if (car.imagePath === targetSrc && car.img) return;
++    car.imageState = currentModeName;
++    car.imagePath = targetSrc;
++    car.img = getCachedImage(targetSrc);
+ }
+ 
+ function emitBoostForCar(car, isPlayer)  {
+@@ -2350,9 +2395,8 @@ function drawCarMiniBubble(ctx, car) {
+     ctx.arc(bx, by, radius, 0, Math.PI * 2);
+     ctx.clip();
+     
+-    const img = new Image();
+-    img.src = driver.img;
+-    if (img.complete) {
++    const img = driverImgCache[driverKey];
++    if (img && img.complete && img.naturalWidth > 0) {
+         ctx.drawImage(img, bx - radius, by - radius, radius * 2, radius * 2);
+     } else {
+         ctx.fillStyle = "#222";
+@@ -2444,15 +2488,16 @@ function calculateCurrentRankings() {
+     return rankings.sort((a, b) => b.progress - a.progress);
+ }
+ 
+-function updateRaceRanking() {
++function updateRaceRanking(force = false) {
++    const now = performance.now();
++    if (!force && now - lastRankingUpdate < 125) return; // ~8Hz is plenty
++    lastRankingUpdate = now;
+     const rankings = calculateCurrentRankings();
+-    
+-    // 更新右上角的 POS 文字 (POS #1/11)
++
+     const playerRank = rankings.findIndex(r => r.isPlayer) + 1;
+-    document.getElementById('posHud').textContent = `POS #${playerRank}/${allCars.length + 1}`;
++    setText(hudEls.posHud, `POS #${playerRank}/${allCars.length + 1}`);
+ 
+-    // 更新右側的 Top 5 列表
+-    const listEl = document.getElementById('rankingList');
++    const listEl = hudEls.rankingList;
+     if (listEl) {
+         let html = "";
+         for (let i = 0; i < 5; i++) {
+@@ -2461,7 +2506,10 @@ function updateRaceRanking() {
+             const color = r.isPlayer ? "#00ffff" : "#ffffff";
+             html += `<div style="color:${color}; font-weight:${r.isPlayer ? '700' : '400'};">#${i+1} ${r.name}</div>`;
+         }
+-        listEl.innerHTML = html;
++        if (html !== lastRankingHtml) {
++            lastRankingHtml = html;
++            listEl.innerHTML = html;
++        }
+     }
+ }
+ 
+@@ -2505,6 +2553,27 @@ function finishRace() {
+     }
+ }
+ 
++function drawTrackBackground(camX, camY, trackData) {
++    if (!trackImg || !trackImg.complete || !trackImg.naturalWidth) return;
++    const worldW = trackData.originalWidth * SCALE;
++    const worldH = trackData.originalHeight * SCALE;
++    // Visible world rect: screen is W x H CSS px, centred on (camX,camY),
++    // scaled by CAMERA_ZOOM. Add a small margin to avoid edge seams.
++    const margin = 4 / CAMERA_ZOOM;
++    const halfW = (W / 2) / CAMERA_ZOOM + margin;
++    const halfH = (H / 2) / CAMERA_ZOOM + margin;
++    const dx = Math.max(0, camX - halfW);
++    const dy = Math.max(0, camY - halfH);
++    const dx2 = Math.min(worldW, camX + halfW);
++    const dy2 = Math.min(worldH, camY + halfH);
++    if (dx2 <= dx || dy2 <= dy) return;
++    const sx = dx / worldW * trackImg.naturalWidth;
++    const sy = dy / worldH * trackImg.naturalHeight;
++    const sw = (dx2 - dx) / worldW * trackImg.naturalWidth;
++    const sh = (dy2 - dy) / worldH * trackImg.naturalHeight;
++    ctx.drawImage(trackImg, sx, sy, sw, sh, dx, dy, dx2 - dx, dy2 - dy);
++}
++
+ function loop() {
+     if (gameState === 'paused' || raceFinished) return;
+ 
+@@ -2513,6 +2582,7 @@ function loop() {
+     else { ctx.fillStyle = '#C2B280'; ctx.fillRect(0, 0, W, H); }
+ 
+     if (!player) { requestAnimationFrame(loop); return; }
++    frameCount++;
+ 
+     const trackData = TRACKS[currentTrack];
+     const deltaTime = 1/60;
+@@ -2539,8 +2609,8 @@ function loop() {
+     ctx.translate(-camX, -camY);
+ 
+     // --- [第 1 層：地圖最底層] ---
+-    ctx.drawImage(trackImg, 0, 0, trackData.originalWidth * SCALE, trackData.originalHeight * SCALE);
+-    drawCurrentTrackRoad(ctx);
++    drawTrackBackground(camX, camY, trackData);
++    drawCurrentTrackRoad(ctx, camX, camY);
+     drawStartGrid(ctx, trackData, SCALE);
+ 
+     // --- [第 2 層：維修區路面與車庫 (必須在賽車之前畫)] ---
+@@ -2596,14 +2666,14 @@ function loop() {
+     }
+ 
+     // --- [第 4 層：地面粒子 (胎痕、沙塵)] ---
+-    tireMarks = tireMarks.filter(mark => { mark.life--; return mark.life > 0; });
++    compactInPlace(tireMarks, PARTICLE_CAPS.tireMarks, mark => { mark.life--; return mark.life > 0; });
+     tireMarks.forEach(mark => {
+         ctx.strokeStyle = `rgba(0, 0, 0, ${mark.life / 60 * 0.8})`;
+         ctx.lineWidth = 10; ctx.lineCap = "round";
+         ctx.beginPath(); ctx.moveTo(mark.x1, mark.y1); ctx.lineTo(mark.x2, mark.y2); ctx.stroke();
+     });
+ 
+-    dustParticles = dustParticles.filter(p => { p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0; });
++    compactInPlace(dustParticles, PARTICLE_CAPS.dust, p => { p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0; });
+     dustParticles.forEach(p => {
+         const alpha = p.life / p.maxLife;
+         ctx.fillStyle = p.color || `rgba(180, 180, 180, ${alpha * 0.6})`;
+@@ -2672,7 +2742,7 @@ function loop() {
+ 
+     // --- [第 8 層：特效 (Boost 火焰、Slipstream、掃描框)] ---
+     // 更新 Boost 粒子 (放在最上層)
+-    boostParticles = boostParticles.filter(p => { p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0; });
++    compactInPlace(boostParticles, PARTICLE_CAPS.boost, p => { p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0; });
+     boostParticles.forEach(p => {
+         ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
+         if (p.type === 'mirage') { ctx.globalAlpha = p.life / p.maxLife * 0.5; if (p.img) ctx.drawImage(p.img, -60, -75, 120, 150); }
+@@ -2761,29 +2831,29 @@ function loop() {
+ 
+ // --- 1. UI 顯示狀態全時監控 (放在 loop 裡面，ctx.restore() 之後) ---
+ // --- 找到 loop() 內處理 rightUI.style.display 的位置並替換 ---
+-const rightUI = document.getElementById('rightUI');
+-const mobileControls = document.getElementById('mobileControls');
+-const rankingHUD = document.getElementById('rankingHUD'); // 錦標賽排名面板
+-const lapTimerHUD = document.getElementById('lapTimerHUD'); // 計時面板
++const rightUI = hudEls.rightUI;
++const mobileControls = hudEls.mobileControls;
++const rankingHUD = hudEls.rankingHUD;
++const lapTimerHUD = hudEls.lapTimerHUD;
+ const isTouchDevice = window.matchMedia("(pointer: coarse)").matches;
+-const quitBtn = document.getElementById('quitBtn');
++const quitBtn = hudEls.quitBtn;
+ 
+ // 只在「倒數中」或「比賽中」才准許顯示戰鬥 HUD
+ if (gameState === 'racing' || gameState === 'countdown') {
+-    if (rightUI) rightUI.style.display = 'flex';
+-    if (rankingHUD) rankingHUD.style.display = 'block';
+-    if (lapTimerHUD) lapTimerHUD.style.display = 'block';
+-    if (mobileControls && isTouchDevice) mobileControls.style.display = 'flex';
+- 	if (quitBtn) quitBtn.style.display = 'block'; 
++    setDisplay(rightUI, 'flex');
++    setDisplay(rankingHUD, 'block');
++    setDisplay(lapTimerHUD, 'block');
++    if (isTouchDevice) setDisplay(mobileControls, 'flex');
++    setDisplay(quitBtn, 'block');
+ } else {
+     // 標題、選單、完賽畫面、選車畫面：通通隱藏
+-    if (rightUI) rightUI.style.display = 'none';
+-    if (mobileControls) mobileControls.style.display = 'none';
+-	if (quitBtn) quitBtn.style.display = 'none'; // 其他畫面強制隱藏
++    setDisplay(rightUI, 'none');
++    setDisplay(mobileControls, 'none');
++    setDisplay(quitBtn, 'none');
+     // 額外確保計時器重置
+     if (gameState === 'menu' || gameState === 'title') {
+         currentLapStartTime = 0;
+-        document.getElementById('lapTimerDisplay').textContent = "00:00.00";
++        setText(hudEls.lapTimerDisplay, "00:00.00");
+ 	}
+   }
+ 
+@@ -3167,7 +3237,7 @@ if (!playerBoostingActive && !playerSteeringActive && wantsForwardVfx)  {
+     }   
+ }}}
+ 
+-boostParticles = boostParticles.filter(p =>  {
++compactInPlace(boostParticles, PARTICLE_CAPS.boost, p => {
+   p.x += p.vx;
+   p.y += p.vy;
+   p.life--;
+@@ -3175,12 +3245,12 @@ boostParticles = boostParticles.filter(p =>  {
+   return p.life > 0;
+ });
+ 
+-tireMarks = tireMarks.filter(mark =>  {
++compactInPlace(tireMarks, PARTICLE_CAPS.tireMarks, mark => {
+   mark.life--;
+   return mark.life > 0;
+ });
+ 
+-dustParticles = dustParticles.filter(p =>  {
++compactInPlace(dustParticles, PARTICLE_CAPS.dust, p => {
+   p.x += p.vx;
+   p.y += p.vy;
+   p.life--;
+@@ -3219,13 +3289,13 @@ if (gameState === 'racing' && !raceFinished)  {
+     player.speed = 0;
+     player.forwardSpeed = 0;
+     player.sideSpeed = 0;
+-    document.getElementById('lapHud').textContent = `PIT STOP: ${Math.ceil(PIT_STOP_DURATION - player.pitTimer)}s`;
++    setText(hudEls.lapHud, `PIT STOP: ${Math.ceil(PIT_STOP_DURATION - player.pitTimer)}s`);
+     if (player.pitTimer >= PIT_STOP_DURATION)  {
+       tireHealth = [100, 100, 100, 100];
+       inPit = false;
+       player.pitTimer = 0;
+       playerPitWaypointIndex = PIT_PARKING_INDEX + 1;
+-      document.getElementById('lapHud').textContent = `PIT LANE - EXITING`;
++      setText(hudEls.lapHud, `PIT LANE - EXITING`);
+     }
+ }
+ else if (false && playerAutoDriving && trackData.pitWaypoints && trackData.pitWaypoints.length >= 3)  {
+@@ -3261,7 +3331,7 @@ else  {
+   player.sideSpeed = 0;
+   if (!playerAutoDriving && !inPit) {
+ 	const displayLap = Math.min(lap + 1, totalLaps);
+-	document.getElementById('lapHud').textContent = `LAP ${displayLap}/${totalLaps}`;
++	setText(hudEls.lapHud, `LAP ${displayLap}/${totalLaps}`);
+   }
+   playerPitWaypointIndex = 0;
+ }
+@@ -3275,7 +3345,7 @@ const dx = playerX - entryX;
+ const dy = playerY - entryY;
+ const distToEntry = Math.hypot(dx, dy);
+ const PIT_ENTRY_TRIGGER_DIST = 150 * SCALE;
+-const pitHudPrompt = document.getElementById('pitHudPrompt');
++const pitHudPrompt = hudEls.pitHudPrompt;
+ const pitAllowed = gameState === 'racing' && (Date.now() - raceStartTime > 8000);
+ 
+ if (pitAllowed && distToEntry < PIT_ENTRY_TRIGGER_DIST && wantsToPit)  {
+@@ -3285,27 +3355,27 @@ if (pitAllowed && distToEntry < PIT_ENTRY_TRIGGER_DIST && wantsToPit)  {
+     keys =  { };
+     touch =  { };
+ 	wantsToPit = false;
+-	if (pitHudPrompt) pitHudPrompt.style.display = 'none';
+-	document.getElementById('lapHud').textContent = `PIT LANE - ENTERING`;
++	setDisplay(pitHudPrompt, 'none');
++	setText(hudEls.lapHud, `PIT LANE - ENTERING`);
+ 	}
+ if (wantsToPit)  {
+   if (pitHudPrompt)  {
+-    pitHudPrompt.style.display = 'block';
+-    pitHudPrompt.textContent = "PIT REQUESTED";
++    setDisplay(pitHudPrompt, 'block');
++    setText(pitHudPrompt, "PIT REQUESTED");
+     pitHudPrompt.style.backgroundColor = "rgba(0, 120, 255, 0.8)";
+     pitHudPrompt.style.borderColor = "#00ffff";
+   }
+ }
+ else if (distToEntry < PIT_ENTRY_TRIGGER_DIST)  {
+   if (pitHudPrompt)  {
+-    pitHudPrompt.style.display = 'block';
+-    pitHudPrompt.textContent = "READY TO PIT (P)";
++    setDisplay(pitHudPrompt, 'block');
++    setText(pitHudPrompt, "READY TO PIT (P)");
+     pitHudPrompt.style.backgroundColor = "rgba(255, 165, 0, 0.8)";
+     pitHudPrompt.style.borderColor = "#ffffff";
+   }
+ }
+ else  {
+-  if (pitHudPrompt) pitHudPrompt.style.display = 'none';
++  setDisplay(pitHudPrompt, 'none');
+ }
+ }
+ 
+@@ -3726,13 +3796,16 @@ if (!isBoosting)  {
+ 
+ }
+ 
+-const boostBar = document.getElementById('boostBar');
++const boostBar = hudEls.boostBar;
+ if (boostBar) {
+-  boostBar.style.transform = `scaleX(${boostMeter})`;
+-  // 可以順便加入顏色切換
+-  boostBar.style.background = isBoosting ? 
+-    'linear-gradient(90deg, #ff00ff, #ff88ff)' : // Boost 時變紫色
+-    'linear-gradient(90deg, #ff3333, #ff6666)'; // 平時紅色
++  const boostKey = (isBoosting ? 'B' : 'N') + Math.round(boostMeter * 200);
++  if (boostKey !== lastBoostBarKey) {
++    lastBoostBarKey = boostKey;
++    boostBar.style.transform = `scaleX(${boostMeter})`;
++    boostBar.style.background = isBoosting ?
++      'linear-gradient(90deg, #ff00ff, #ff88ff)' :
++      'linear-gradient(90deg, #ff3333, #ff6666)';
++  }
+ }
+ 
+ if (boostCooldown > 0) boostCooldown--;
+@@ -3742,7 +3815,7 @@ drawTireMonitor(player, tireMonitorCtx);
+ 
+ if (!playerAutoDriving && !inPit) {
+     const displayLap = Math.min(lap + 1, totalLaps);
+-	document.getElementById('lapHud').textContent = `LAP ${displayLap}/${totalLaps}`;
++	setText(hudEls.lapHud, `LAP ${displayLap}/${totalLaps}`);
+ }
+ 
+ // 不要再用 y 座標排位，統一用 waypoint/lap 排名
+@@ -3755,7 +3828,7 @@ if (inPit)  {
+     player.speed = 0;
+     player.forwardSpeed = 0;
+     player.sideSpeed = 0;
+-    document.getElementById('lapHud').textContent = `PIT STOP: ${Math.ceil(PIT_STOP_DURATION - pitTimer)}s`;
++    setText(hudEls.lapHud, `PIT STOP: ${Math.ceil(PIT_STOP_DURATION - pitTimer)}s`);
+     pitTimer += deltaTime;
+     if (pitTimer >= PIT_STOP_DURATION)  {
+       tireHealth = [100, 100, 100, 100];
+@@ -3770,7 +3843,7 @@ if (inPit)  {
+       playerAutoDriving = false;
+ 	  if (!playerAutoDriving && !inPit) {
+ 		const displayLap = Math.min(lap + 1, totalLaps);
+-		document.getElementById('lapHud').textContent = `LAP ${displayLap}/${totalLaps}`;
++		setText(hudEls.lapHud, `LAP ${displayLap}/${totalLaps}`);
+ 	  }
+     }
+ }}}
+@@ -3780,8 +3853,9 @@ if (playerAvgHealth <= CRITICAL_HEALTH && gameState === 'racing')  {
+   player.forwardSpeed = 0;
+   player.sideSpeed = 0;
+   if (!raceFinished)  {
+-    document.getElementById('gameOverText').textContent = '輪胎嚴重損壞！比賽中止。請下次及時進 Pit 站更換輪胎。';
+-    document.getElementById('gameOverScreen').style.display = 'flex';
++    if (hudEls.gameOverText) setText(hudEls.gameOverText, '輪胎嚴重損壞！比賽中止。請下次及時進 Pit 站更換輪胎。');
++    if (hudEls.gameOverScreen) setDisplay(hudEls.gameOverScreen, 'flex');
++    else { modeNotifyText = 'TIRE FAILURE - RACE OVER'; modeNotifyTimer = 300; }
+     gameState = 'finished';
+   }
+ }
+@@ -3812,55 +3886,53 @@ if (gameState === 'racing') {
+     // --- 圈速計時邏輯 ---
+     if (currentLapStartTime === 0) currentLapStartTime = Date.now();
+     let currentElapsed = Date.now() - currentLapStartTime;
+-    document.getElementById('lapTimerDisplay').textContent = formatMsToTime(currentElapsed);
+-
+-    // --- 排名更新 (每 10 幀算一次以節省效能) ---
+-    if (Math.floor(Date.now() / 16) % 10 === 0) {
+-        updateRaceRanking();
+-    }		
+-
+-// ====== [ 修正：Mode HUD 顯示邏輯 ] ======
+-    const modeHUD = document.getElementById('modeHUD');
+-    const modeTextEl = document.getElementById('modeText');
+-    if (modeHUD && modeTextEl) {
+-        if (isBoosting) {
+-            // 正在噴射時優先顯示 BOOST
+-            modeTextEl.textContent = "» BOOST ON «";
+-            modeHUD.style.borderColor = "#ff00ff"; // 噴射用紫色
+-            modeTextEl.style.color = "#ff00ff";
+-            modeHUD.classList.add('boosting-ui'); // 套用之前寫的 CSS 閃爍
+-        } else if (currentMode === 'AERO') {
+-            modeTextEl.textContent = "« AERO MODE »";
+-            modeHUD.style.borderColor = "#00ffff"; 
+-            modeTextEl.style.color = "#00ffff";
+-            modeHUD.classList.remove('boosting-ui');
++    setText(hudEls.lapTimerDisplay, formatMsToTime(currentElapsed));
++
++
++// Mode HUD: only touch the DOM when the displayed mode actually changes.
++    const modeHudKey = isBoosting ? 'BOOST' : (currentMode === 'AERO' ? 'AERO' : 'CIRCUIT');
++    if (modeHudKey !== lastModeHudKey && hudEls.modeHUD && hudEls.modeText) {
++        lastModeHudKey = modeHudKey;
++        if (modeHudKey === 'BOOST') {
++            setText(hudEls.modeText, "» BOOST ON «");
++            hudEls.modeHUD.style.borderColor = "#ff00ff";
++            hudEls.modeText.style.color = "#ff00ff";
++            hudEls.modeHUD.classList.add('boosting-ui');
++        } else if (modeHudKey === 'AERO') {
++            setText(hudEls.modeText, "« AERO MODE »");
++            hudEls.modeHUD.style.borderColor = "#00ffff";
++            hudEls.modeText.style.color = "#00ffff";
++            hudEls.modeHUD.classList.remove('boosting-ui');
+         } else {
+-            modeTextEl.textContent = "[ CIRCUIT ]";
+-            modeHUD.style.borderColor = "#ffffff"; 
+-            modeTextEl.style.color = "#ffffff";
+-            modeHUD.classList.remove('boosting-ui');
++            setText(hudEls.modeText, "[ CIRCUIT ]");
++            hudEls.modeHUD.style.borderColor = "#ffffff";
++            hudEls.modeText.style.color = "#ffffff";
++            hudEls.modeHUD.classList.remove('boosting-ui');
+         }
+     }
+ 
+     // 2. 更新無線電 (Radio Comm)
+-    const radioEl = document.getElementById('radioHUD');
++    const radioEl = hudEls.radioHUD;
+     if (radioEl) {
+-        if (activeComm.isActive) {
+-            radioEl.style.display = 'flex';
+-            const driver = DRIVER_DATA[activeComm.driverKey] || DRIVER_DATA["default"];
+-            
+-            document.getElementById('radioDriverName').textContent = driver.name;
+-            document.getElementById('radioDriverImg').src = driver.img;
+-            document.getElementById('radioText').textContent = `"${activeComm.text}"`;
+-
+-            // Boost 時外框變紫色
+-            if (isBoosting) {
+-                radioEl.classList.add('boosting-ui');
++        const radioKey = activeComm.isActive
++            ? activeComm.driverKey + '|' + activeComm.text + '|' + (isBoosting ? 'B' : 'N')
++            : '';
++        if (radioKey !== lastRadioKey) {
++            lastRadioKey = radioKey;
++            if (activeComm.isActive) {
++                const driver = DRIVER_DATA[activeComm.driverKey] || { name: 'SYSTEM', img: '' };
++                setDisplay(radioEl, 'flex');
++                setText(hudEls.radioDriverName, driver.name);
++                if (hudEls.radioDriverImg && driver.img &&
++                    hudEls.radioDriverImg.dataset.path !== driver.img) {
++                    hudEls.radioDriverImg.dataset.path = driver.img;
++                    hudEls.radioDriverImg.src = driver.img;
++                }
++                setText(hudEls.radioText, `"${activeComm.text}"`);
++                radioEl.classList.toggle('boosting-ui', !!isBoosting);
+             } else {
+-                radioEl.classList.remove('boosting-ui');
++                setDisplay(radioEl, 'none');
+             }
+-        } else {
+-            radioEl.style.display = 'none';
+         }
+     }
+ 
+@@ -3940,11 +4012,8 @@ if (aiMsg !== "" || isBoosting) {
+     if (currentLapStartTime === 0) currentLapStartTime = Date.now();
+ 
+     formattedCurrentTime = formatMsToTime(currentElapsed);
+-    document.getElementById('lapTimerDisplay').textContent = formattedCurrentTime;
++    setText(hudEls.lapTimerDisplay, formattedCurrentTime);
+ 	
+-    if (Math.floor(Date.now() / 16) % 10 === 0) { // 每 10 幀更新一次排名以節省效能
+-        updateRaceRanking();
+-    }
+ 
+ }
+ }
+@@ -4035,7 +4104,7 @@ if (gameState !== 'title')  {
+ 						if (lap > 1) {
+ 							if (!playerBestLap || finishedLapTime < playerBestLap) {
+ 								playerBestLap = finishedLapTime;
+-								document.getElementById('bestLapDisplay').textContent = formatMsToTime(playerBestLap);
++								setText(hudEls.bestLapDisplay, formatMsToTime(playerBestLap));
+ 								requestComm(player.spec.driver, "random");
+ 							}
+ 						}
+@@ -4083,8 +4152,8 @@ if (gameState !== 'title')  {
+     // Modify player speed based on off-track factor
+     player.forwardSpeed *= offTrackFactor; 
+ 
+-    // Performance: Only draw minimap every 2 frames
+-    if (Math.floor(Date.now() / 16) % 2 === 0) {
++    // Minimap at ~20Hz (every 3rd frame at 60fps) is plenty for dots.
++    if (frameCount % 3 === 0) {
+         drawMinimap();
+     }
+ 
