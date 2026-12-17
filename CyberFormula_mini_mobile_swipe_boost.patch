@@ -1,0 +1,287 @@
+--- a/game.js
++++ b/game.js
+@@ -131,6 +131,19 @@
+ // 在檔案頂部，變數宣告區
+ let lastTapTime = { ArrowLeft: 0, ArrowRight: 0 };
+ let isDriftMode = false;
++
++// Boost 輸入來源追蹤：鍵盤 Space/X、BOOST 按鈕、方向鍵 swipe up
++// 三者 OR 合併，放開其中一個唔會清走另一個仍然撳住嘅來源。
++const boostInput = {
++    keyboard: new Set(),     // 'Space' / 'KeyX'
++    buttonTouches: new Set(),// BOOST 按鈕嘅 touch identifier
++    swipeTouches: new Set()  // 方向鍵 swipe up 鎖定嘅 touch（'ArrowLeft:id'）
++};
++function syncBoostKey() {
++    keys['Space'] = boostInput.keyboard.size > 0
++        || boostInput.buttonTouches.size > 0
++        || boostInput.swipeTouches.size > 0;
++}
+ const DOUBLE_TAP_DELAY = 350; // 稍微放寬判定時間，增加成功率
+ 
+ // Lifting Turn 狀態
+@@ -2632,6 +2645,20 @@
+ // Debug / 測試用 hook（無害，只讀狀態 + 進度函數）
+ window.__CF_DEBUG__ = {
+     getState: () => ({ gameState, mode, currentTrack, lap, totalLaps, player, allCars }),
++    getInputState: () => ({
++        keys: { ...keys },
++        isDriftMode,
++        lastTapTime: { ...lastTapTime },
++        isBoosting,
++        liftingTurnActive,
++        mirageTurnActive,
++        cometTurnActive,
++        boostSources: {
++            keyboard: [...boostInput.keyboard],
++            button: [...boostInput.buttonTouches],
++            swipe: [...boostInput.swipeTouches]
++        }
++    }),
+     getRankings: () => calculateCurrentRankings().map(r => ({
+         name: r.name, progress: r.progress, isPlayer: r.isPlayer,
+         gridOrder: r.car.gridOrder, raceLap: r.car.raceLap
+@@ -4386,6 +4413,7 @@
+ pitBtn.addEventListener('touchstart', handlePitPress,  {
+   passive: false 
+ });
++pitBtn.addEventListener('touchcancel', (e) => { e.preventDefault(); }, { passive: false });
+ pitBtn.addEventListener('mousedown', handlePitPress);
+ }
+ 
+@@ -4404,7 +4432,8 @@
+     }
+     if (e.code === 'Space' || e.code === 'KeyX') {
+         e.preventDefault();
+-        keys['Space'] = true;
++        boostInput.keyboard.add(e.code);
++        syncBoostKey();
+     }
+ 	
+     if (e.key.toLowerCase() === 'p') {
+@@ -4416,7 +4445,8 @@
+ 
+ window.addEventListener('keyup', e => {
+     if (e.code === 'Space' || e.code === 'KeyX') {
+-        keys['Space'] = false;
++        boostInput.keyboard.delete(e.code);
++        syncBoostKey();
+     }
+     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+         keys[e.key] = false;
+@@ -4430,45 +4460,136 @@
+ const rightBtn = document.getElementById('btnRight');
+ const boostBtn = document.getElementById('boostBtn');
+ 
+-if (upBtn) {
+-    upBtn.addEventListener('touchstart', (e) => { e.preventDefault(); keys['ArrowUp'] = true; }, {passive: false});
+-    upBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowUp'] = false; });
+-}
+-if (downBtn) {
+-    downBtn.addEventListener('touchstart', (e) => { e.preventDefault(); keys['ArrowDown'] = true; }, {passive: false});
+-    downBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowDown'] = false; });
+-}
+-if (leftBtn) {
+-    leftBtn.addEventListener('touchstart', (e) => {
++// ============================================================
++// Mobile controls（多點觸控安全）
++// - 每隻手指用 touch identifier 追蹤，掣要等最後一隻手指放開先解除
++// - 左右方向鍵：連按兩下 + 按住 = drift；按住期間手指向上 swipe
++//   超過門檻即鎖定 BOOST（等同按住 BOOST 掣），放手先解除。
++//   咁 drift 嗰隻拇指唔使離開方向鍵，都出到 special turn。
++// - touchcancel 同 touchend 一樣清理，唔會黐鍵。
++// ============================================================
++const SWIPE_BOOST_THRESHOLD_PX = 36; // 向上 swipe 幾多 px 先觸發，避免手指微震誤觸
++const steerTouchMaps = { ArrowLeft: new Map(), ArrowRight: new Map() };
++
++function refreshSteerButtonVisual(btn, keyName) {
++    const latched = [...steerTouchMaps[keyName].values()].some(t => t.swipeBoost);
++    btn.classList.toggle('swipe-boost-active', latched);
++}
++
++function bindSteerButton(btn, keyName) {
++    if (!btn) return;
++    const touches = steerTouchMaps[keyName];
++
++    btn.addEventListener('touchstart', (e) => {
+         e.preventDefault();
+         const now = Date.now();
+-        if (now - lastTapTime['ArrowLeft'] < 300) isDriftMode = true;
+-        lastTapTime['ArrowLeft'] = now;
+-        keys['ArrowLeft'] = true;
+-    }, {passive: false});
+-    leftBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowLeft'] = false; isDriftMode = false; });
++        // 連按方向出 drift（只喺新一按、之前冇手指撳住呢個掣時判定）
++        if (touches.size === 0 && now - lastTapTime[keyName] < 300) isDriftMode = true;
++        lastTapTime[keyName] = now;
++        for (const t of e.changedTouches) {
++            touches.set(t.identifier, { startX: t.clientX, startY: t.clientY, swipeBoost: false });
++        }
++        keys[keyName] = true;
++    }, { passive: false });
++
++    btn.addEventListener('touchmove', (e) => {
++        e.preventDefault();
++        for (const t of e.changedTouches) {
++            const rec = touches.get(t.identifier);
++            if (!rec || rec.swipeBoost) continue;
++            const dx = t.clientX - rec.startX;
++            const dy = t.clientY - rec.startY;
++            // 向上 swipe 夠距離 + 垂直主導，先鎖定 boost；轉向同 drift 保持不變
++            if (dy <= -SWIPE_BOOST_THRESHOLD_PX && Math.abs(dy) > Math.abs(dx) * 1.2) {
++                rec.swipeBoost = true;
++                boostInput.swipeTouches.add(keyName + ':' + t.identifier);
++                syncBoostKey();
++                refreshSteerButtonVisual(btn, keyName);
++            }
++        }
++    }, { passive: false });
++
++    const endTouch = (e) => {
++        e.preventDefault();
++        if (e.type === 'touchcancel') {
++            // 系統中斷觸控：清晒呢個掣嘅手指，避免黐鍵
++            for (const id of touches.keys()) boostInput.swipeTouches.delete(keyName + ':' + id);
++            touches.clear();
++        } else {
++            for (const t of e.changedTouches) {
++                touches.delete(t.identifier);
++                boostInput.swipeTouches.delete(keyName + ':' + t.identifier);
++            }
++        }
++        syncBoostKey();
++        refreshSteerButtonVisual(btn, keyName);
++        if (touches.size === 0) {
++            keys[keyName] = false;
++            // 左右都冇手指撳住，先解除 drift
++            if (steerTouchMaps.ArrowLeft.size === 0 && steerTouchMaps.ArrowRight.size === 0) {
++                isDriftMode = false;
++            }
++        }
++    };
++    btn.addEventListener('touchend', endTouch, { passive: false });
++    btn.addEventListener('touchcancel', endTouch, { passive: false });
+ }
+-if (rightBtn) {
+-    rightBtn.addEventListener('touchstart', (e) => {
++
++// 上 / 下：追蹤手指數量，最後一隻放開先解除
++function bindHoldButton(btn, keyName) {
++    if (!btn) return;
++    const touches = new Set();
++    btn.addEventListener('touchstart', (e) => {
+         e.preventDefault();
+-        const now = Date.now();
+-        if (now - lastTapTime['ArrowRight'] < 300) isDriftMode = true;
+-        lastTapTime['ArrowRight'] = now;
+-        keys['ArrowRight'] = true;
+-    }, {passive: false});
+-    rightBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowRight'] = false; isDriftMode = false; });
++        for (const t of e.changedTouches) touches.add(t.identifier);
++        keys[keyName] = true;
++    }, { passive: false });
++    const endTouch = (e) => {
++        e.preventDefault();
++        if (e.type === 'touchcancel') touches.clear();
++        else for (const t of e.changedTouches) touches.delete(t.identifier);
++        if (touches.size === 0) keys[keyName] = false;
++    };
++    btn.addEventListener('touchend', endTouch, { passive: false });
++    btn.addEventListener('touchcancel', endTouch, { passive: false });
+ }
++
++bindHoldButton(upBtn, 'ArrowUp');
++bindHoldButton(downBtn, 'ArrowDown');
++bindSteerButton(leftBtn, 'ArrowLeft');
++bindSteerButton(rightBtn, 'ArrowRight');
++
+ if (boostBtn) {
+     boostBtn.addEventListener('touchstart', (e) => {
+         e.preventDefault();
+-        keys['Space'] = true;   // 當作按下 Space
+-    }, {passive: false});
++        for (const t of e.changedTouches) boostInput.buttonTouches.add(t.identifier);
++        syncBoostKey();   // 當作按下 Space
++    }, { passive: false });
+ 
+-    boostBtn.addEventListener('touchend', (e) => {
++    const endBoostTouch = (e) => {
+         e.preventDefault();
+-        keys['Space'] = false;  // 放開 Space
+-    }, {passive: false});
++        if (e.type === 'touchcancel') boostInput.buttonTouches.clear();
++        else for (const t of e.changedTouches) boostInput.buttonTouches.delete(t.identifier);
++        syncBoostKey();   // 只解除 BOOST 掣呢個來源，swipe / 鍵盤仍然有效
++    };
++    boostBtn.addEventListener('touchend', endBoostTouch, { passive: false });
++    boostBtn.addEventListener('touchcancel', endBoostTouch, { passive: false });
+ }
++
++// 視窗失去焦點時清晒輸入，避免黐鍵
++window.addEventListener('blur', () => {
++    boostInput.keyboard.clear();
++    boostInput.buttonTouches.clear();
++    boostInput.swipeTouches.clear();
++    syncBoostKey();
++    steerTouchMaps.ArrowLeft.clear();
++    steerTouchMaps.ArrowRight.clear();
++    if (leftBtn) refreshSteerButtonVisual(leftBtn, 'ArrowLeft');
++    if (rightBtn) refreshSteerButtonVisual(rightBtn, 'ArrowRight');
++    keys['ArrowUp'] = keys['ArrowDown'] = keys['ArrowLeft'] = keys['ArrowRight'] = false;
++    isDriftMode = false;
++});
++
+ // Phase 2: do not load a full-size track image at page load; the selected
+ // track loads when the player confirms their car (see confirmBtn).
+ if (!raceFinished)  {
+--- a/index.html
++++ b/index.html
+@@ -919,6 +919,39 @@
+ 		  color: #000;
+ 		}
+ 
++		/* Mobile swipe 操作：唔好俾瀏覽器 scroll / zoom / 選字干擾 */
++		#mobileControls, #mobileControls button {
++		  touch-action: none;
++		  user-select: none;
++		  -webkit-user-select: none;
++		  -webkit-touch-callout: none;
++		  -webkit-tap-highlight-color: transparent;
++		}
++
++		#btnLeft, #btnRight { position: relative; }
++
++		/* 方向鍵 swipe up 鎖定 BOOST 時嘅提示狀態 */
++		#mobileControls button.swipe-boost-active {
++		  background: linear-gradient(45deg, #ff00ff, #0066ff);
++		  border-color: #00ffff;
++		  color: #fff;
++		  transform: scale(1.08);
++		  box-shadow: 0 0 22px rgba(255, 0, 255, 0.85), 0 0 10px rgba(0, 255, 255, 0.7);
++		}
++		#mobileControls button.swipe-boost-active::after {
++		  content: "BOOST";
++		  position: absolute;
++		  top: -18px;
++		  left: 50%;
++		  transform: translateX(-50%);
++		  font-size: 11px;
++		  font-weight: 700;
++		  letter-spacing: 1px;
++		  color: #ff66ff;
++		  text-shadow: 0 0 8px rgba(255, 0, 255, 0.9);
++		  pointer-events: none;
++		}
++
+ 		#boostBtn {
+ 		  background: linear-gradient(45deg, #0066ff, #00ccff) !important;
+ 		  margin-right: 10px;
+@@ -1453,6 +1486,8 @@
+ 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">ARROWS:</span> MOVE / STEER</li>
+ 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">KEY [X]:</span> BOOST PRESSURE</li>
+ 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">KEY [P]:</span> PIT REQUEST</li>
++				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">DRIFT:</span> DOUBLE-TAP ◀ / ▶ + HOLD</li>
++				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">SWIPE ↑:</span> ON ◀ / ▶ = BOOST / SPECIAL</li>
+ 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">AI HEAD:</span> CYBER ASSISTANT</li>
+ 			</ul>
+ 		</div>

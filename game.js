@@ -131,6 +131,19 @@ const MAX_SPEED_BONUS = 4;
 // 在檔案頂部，變數宣告區
 let lastTapTime = { ArrowLeft: 0, ArrowRight: 0 };
 let isDriftMode = false;
+
+// Boost 輸入來源追蹤：鍵盤 Space/X、BOOST 按鈕、方向鍵 swipe up
+// 三者 OR 合併，放開其中一個唔會清走另一個仍然撳住嘅來源。
+const boostInput = {
+    keyboard: new Set(),     // 'Space' / 'KeyX'
+    buttonTouches: new Set(),// BOOST 按鈕嘅 touch identifier
+    swipeTouches: new Set()  // 方向鍵 swipe up 鎖定嘅 touch（'ArrowLeft:id'）
+};
+function syncBoostKey() {
+    keys['Space'] = boostInput.keyboard.size > 0
+        || boostInput.buttonTouches.size > 0
+        || boostInput.swipeTouches.size > 0;
+}
 const DOUBLE_TAP_DELAY = 350; // 稍微放寬判定時間，增加成功率
 
 // Lifting Turn 狀態
@@ -412,6 +425,9 @@ function resetPlayerToTrack(car, wpIndex) {
 
     // 5. 視覺效果：讓車子閃爍
     car.isInvincible = 60; // 閃爍 1 秒
+
+    // 瞬移後同步排名進度，唔好俾舊 segment 拖住
+    resyncCarRaceProgress(car, wpIndex);
 }
 
 /**
@@ -423,6 +439,7 @@ function resetCarToWaypoint(car, wpIndex) {
     car.y = t.waypoints[wpIndex].y * SCALE;
     car.forwardSpeed = 10;
     car.sideSpeed = 0;
+    resyncCarRaceProgress(car, wpIndex);
 }
 
 function distToSegment(px, py, x1, y1, x2, y2) {
@@ -1302,23 +1319,8 @@ function followWaypoints(car) {
 		const oldIndex = car.waypointIndex;
 		const newIndex = (car.waypointIndex + 1) % wp.length;
 
-		// AI 導航用
+		// AI 導航用（排名唔再用 waypoint index，見 updateCarRaceProgress）
 		car.waypointIndex = newIndex;
-
-		// 排名用
-		car.raceWaypointIndex = newIndex;
-
-		// AI 完成一圈：由最後 waypoint 回到 0
-		const oldRelative =
-			(oldIndex - raceStartWaypointIndex + wp.length) % wp.length;
-
-		const newRelative =
-			(newIndex - raceStartWaypointIndex + wp.length) % wp.length;
-
-		if (newRelative < oldRelative && oldRelative > wp.length * 0.75) {
-			car.currentLap = (car.currentLap || 0) + 1;
-			car.raceLap = car.currentLap;
-		}
   }
 
   // --- 3. 核心：極致科學加速模型 (起步猛、後段極慢) ---
@@ -1844,6 +1846,11 @@ player.raceLap = 0;
 // 玩家手動控制唔需要用 waypointIndex 導航，但保持一致可避免其他系統讀錯
 player.waypointIndex = playerNext;
 player.raceWaypointIndex = playerNext;
+
+// 排名進度：以起跑格實際位置初始化（前排只係領先幾十米，唔係近一圈）
+allCars.forEach(initCarRaceProgress);
+initCarRaceProgress(player);
+lastRankingHtml = '';
 
 gameState = 'countdown';
 countdownStartTime = Date.now();
@@ -2433,57 +2440,248 @@ function formatMsToTime(ms) {
     return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}.${centiseconds.toString().padStart(2, '0')}`;
 }
 
-function getRaceProgress(car) {
-    const wps = TRACKS[currentTrack].waypoints;
-    if (!wps || !wps.length) return 0;
+// ===== 排名進度系統（弧長 / arc length）=====
+// 舊算法用「第幾個 waypoint」計進度：每段路不論長短都當一樣咁多，
+// 而且 AI / 玩家分別喺距離目標 500 / 1200 時就跳去下一段，進度會
+// 一格格咁跳；起步時排喺玩家前面嘅車，prevIndex 啱啱喺起點 index
+// 之前，會被當成行咗差唔多一圈；AI 圈數又同玩家差一圈。
+// 新算法：預先計好賽道中心線每段嘅累積弧長，每架車將位置投影到
+// 上一段附近嘅路段，得到連續嘅 s，再將每幀 s 嘅變化（unwrap 後）
+// 累加做 totalProgress。排名、POS、Top 5、最終名次全部用呢個數。
+const trackProgressCache = new Map();
 
-    const lapNo = car.raceLap || 0;
-    const targetIndex = car.raceWaypointIndex || 0;
-
-    // raceWaypointIndex 代表下一個目標點，所以前一點才是目前路段起點
-    const prevIndex = (targetIndex - 1 + wps.length) % wps.length;
-
-    const prev = wps[prevIndex];
-    const target = wps[targetIndex];
-
-    const ax = prev.x * SCALE;
-    const ay = prev.y * SCALE;
-    const bx = target.x * SCALE;
-    const by = target.y * SCALE;
-
-    const abx = bx - ax;
-    const aby = by - ay;
-    const abLenSq = abx * abx + aby * aby || 1;
-
-    // 車在 prev -> target 這段上的投影比例，0 = 剛過 prev，1 = 到 target
-    let t = ((car.x - ax) * abx + (car.y - ay) * aby) / abLenSq;
-    t = Math.max(0, Math.min(1, t));
-
-    const relativePrev =
-        (prevIndex - raceStartWaypointIndex + wps.length) % wps.length;
-
-    const gridTieBreaker = -((car.gridOrder || 999) * 0.001);
-
-    return lapNo * 1000000
-         + relativePrev * 10000
-         + t * 10000
-         + gridTieBreaker;
+function getTrackProgressData(trackIndex) {
+    const idx = (trackIndex == null) ? currentTrack : trackIndex;
+    if (trackProgressCache.has(idx)) return trackProgressCache.get(idx);
+    const t = TRACKS[idx];
+    const wps = t.waypoints;
+    const n = wps.length;
+    const pts = wps.map(w => ({ x: w.x * SCALE, y: w.y * SCALE }));
+    const segLen = new Array(n);
+    const cum = new Array(n); // cum[i] = 由 waypoint 0 沿線行到 waypoint i 嘅弧長
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        cum[i] = total;
+        segLen[i] = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        total += segLen[i];
+    }
+    const data = { pts, segLen, cum, total, n, startS: 0, startSeg: 0 };
+    // 起點線喺中心線上嘅弧長位置（全域最近投影）
+    if (t.start) {
+        const proj = projectOntoTrack(data, t.start.x * SCALE, t.start.y * SCALE, null, 0);
+        data.startS = proj.s;
+        data.startSeg = proj.seg;
+    }
+    trackProgressCache.set(idx, data);
+    return data;
 }
 
-// 新增：統一排名計算法，確保 POS 和 Top 5 一致
-function calculateCurrentRankings() {
-    let rankings = allCars.concat(player).map(car => {
-        const driverKey = car.spec.driver || "default";
+// 將一點投影到中心線。centerSeg == null 時全域搜尋；否則只搜尋
+// centerSeg 前後 windowRadius 段，避免賽道摺疊位（兩段路地理上好近、
+// 但 index 差好遠）投影去錯嗰段。
+function projectOntoTrack(data, px, py, centerSeg, windowRadius) {
+    const n = data.n;
+    let best = null;
+    const consider = (i) => {
+        const a = data.pts[i], b = data.pts[(i + 1) % n];
+        const abx = b.x - a.x, aby = b.y - a.y;
+        const lenSq = abx * abx + aby * aby || 1;
+        let tt = ((px - a.x) * abx + (py - a.y) * aby) / lenSq;
+        tt = Math.max(0, Math.min(1, tt));
+        const qx = a.x + abx * tt, qy = a.y + aby * tt;
+        const distSq = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+        if (!best || distSq < best.distSq) {
+            best = { seg: i, s: data.cum[i] + tt * data.segLen[i], distSq, dist: Math.sqrt(distSq) };
+        }
+    };
+    if (centerSeg == null) {
+        for (let i = 0; i < n; i++) consider(i);
+    } else {
+        for (let off = -windowRadius; off <= windowRadius; off++) {
+            consider(((centerSeg + off) % n + n) % n);
+        }
+    }
+    return best;
+}
 
+function unwrapProgressDelta(delta, total) {
+    return ((delta + total / 2) % total + total) % total - total / 2;
+}
+
+// 開賽初始化：totalProgress 以起點線為 0，起跑格喺線後面所以係負數，
+// 前排車只係比後排領先實際格距，唔會多近一圈。
+function initCarRaceProgress(car) {
+    if (!car) return;
+    const data = getTrackProgressData();
+    const proj = projectOntoTrack(data, car.x, car.y, data.startSeg, 8);
+    car._progSeg = proj.seg;
+    car._progS = proj.s;
+    car.totalProgress = unwrapProgressDelta(proj.s - data.startS, data.total);
+    car._progInitial = car.totalProgress;
+    car.currentLap = 0;
+    car.raceLap = 0;
+    car.raceWaypointIndex = (proj.seg + 1) % data.n;
+}
+
+// 瞬移 / 重置後同步：將 totalProgress 調去重置點喺「同一圈」嘅等值位置，
+// 保留已完成圈數，唔會無故加減一圈。
+function resyncCarRaceProgress(car, segHint) {
+    if (!car) return;
+    const data = getTrackProgressData();
+    const proj = (segHint != null)
+        ? { seg: ((segHint % data.n) + data.n) % data.n, s: data.cum[((segHint % data.n) + data.n) % data.n] }
+        : projectOntoTrack(data, car.x, car.y, null, 0);
+    const base = unwrapProgressDelta(proj.s - data.startS, data.total);
+    if (car.totalProgress == null || car._progInitial == null) {
+        car.totalProgress = base;
+        car._progInitial = base;
+    } else {
+        const laps = Math.round((car.totalProgress - base) / data.total);
+        car.totalProgress = base + laps * data.total;
+    }
+    car._progSeg = proj.seg;
+    car._progS = proj.s;
+    car.raceWaypointIndex = (proj.seg + 1) % data.n;
+}
+
+function updateCarRaceProgress(car) {
+    if (!car) return;
+    if (car.totalProgress == null || car._progSeg == null) {
+        initCarRaceProgress(car);
+        return;
+    }
+    const data = getTrackProgressData();
+    let proj = projectOntoTrack(data, car.x, car.y, car._progSeg, 6);
+    // 離中心線太遠（大捷徑 / 未經重置函數嘅瞬移）：全域搵返最近路段，
+    // 但只喺明顯更近時先跳過去，避免摺疊位誤判。Pit lane 同主賽道
+    // 平行相距約 400-800，喺呢個門檻之內，投影會沿主直路連續推進，
+    // 入 pit 唔會無故跳前或跌後（近似：以主賽道弧長計 pit 進度）。
+    if (proj.dist > 1200) {
+        const global = projectOntoTrack(data, car.x, car.y, null, 0);
+        if (global.dist < proj.dist * 0.5) {
+            resyncCarRaceProgress(car, global.seg);
+            proj = projectOntoTrack(data, car.x, car.y, car._progSeg, 2);
+        }
+    }
+    const delta = unwrapProgressDelta(proj.s - car._progS, data.total);
+    car.totalProgress += delta;
+    car._progS = proj.s;
+    car._progSeg = proj.seg;
+    car.raceWaypointIndex = (proj.seg + 1) % data.n;
+    // 已完成圈數：由起跑格位置行滿一圈先算一圈，玩家/AI 一致
+    const rel = car.totalProgress - car._progInitial;
+    const completed = rel <= 0 ? 0 : Math.floor(rel / data.total);
+    car.currentLap = completed;
+    car.raceLap = completed;
+}
+
+function updateAllRaceProgress() {
+    allCars.forEach(updateCarRaceProgress);
+    if (player) updateCarRaceProgress(player);
+}
+
+function getRaceProgress(car) {
+    if (!car) return 0;
+    if (car.totalProgress == null) initCarRaceProgress(car);
+    // gridOrder 只作完全同位置時嘅 tie-breaker，唔影響實際差距
+    return car.totalProgress - (car.gridOrder || 999) * 0.001;
+}
+
+function shortCarName(spec) {
+    if (!spec || !spec.image) return '';
+    return spec.image.split('/').pop().replace(/\.webp$/i, '').replace(/_/g, ' ');
+}
+
+// 統一排名計算法，確保 POS、Top 5 同最終名次一致
+function calculateCurrentRankings() {
+    const cars = player ? allCars.concat(player) : allCars.slice();
+    const nameCounts = {};
+    cars.forEach(car => {
+        const driverKey = (car.spec && car.spec.driver) || "default";
+        const name = (DRIVER_DATA[driverKey] && DRIVER_DATA[driverKey].name) || "RACER";
+        nameCounts[name] = (nameCounts[name] || 0) + 1;
+    });
+    let rankings = cars.map(car => {
+        const driverKey = (car.spec && car.spec.driver) || "default";
+        let name = (DRIVER_DATA[driverKey] && DRIVER_DATA[driverKey].name) || "RACER";
+        // 同一個車手揸幾架車時加車名區分，唔好成版都係同一個名
+        if (nameCounts[name] > 1) {
+            const carName = shortCarName(car.spec);
+            if (carName) name += ` (${carName.length > 16 ? carName.slice(0, 16) : carName})`;
+        }
         return {
-            name: DRIVER_DATA[driverKey]?.name || "RACER",
+            name,
             progress: getRaceProgress(car),
-            isPlayer: car === player
+            isPlayer: car === player,
+            car
         };
     });
 
     return rankings.sort((a, b) => b.progress - a.progress);
 }
+
+// 玩家圈數 / 圈速 / 完賽：用弧長進度判斷，唔再靠 waypoint 距離門檻
+function handlePlayerLapProgress() {
+    if (!player || player.totalProgress == null) return;
+    const completed = player.raceLap || 0;
+    if (completed > lap) {
+        lap = completed;
+        let finishedLapTime = Date.now() - currentLapStartTime;
+        if (lap > 1) {
+            if (!playerBestLap || finishedLapTime < playerBestLap) {
+                playerBestLap = finishedLapTime;
+                setText(hudEls.bestLapDisplay, formatMsToTime(playerBestLap));
+                requestComm(player.spec.driver, "random");
+            }
+        }
+        currentLapStartTime = Date.now();
+        if (lap >= totalLaps) {
+            finishRace();
+        }
+    }
+}
+
+// Debug / 測試用 hook（無害，只讀狀態 + 進度函數）
+window.__CF_DEBUG__ = {
+    getState: () => ({ gameState, mode, currentTrack, lap, totalLaps, player, allCars }),
+    getInputState: () => ({
+        keys: { ...keys },
+        isDriftMode,
+        lastTapTime: { ...lastTapTime },
+        isBoosting,
+        liftingTurnActive,
+        mirageTurnActive,
+        cometTurnActive,
+        boostSources: {
+            keyboard: [...boostInput.keyboard],
+            button: [...boostInput.buttonTouches],
+            swipe: [...boostInput.swipeTouches]
+        }
+    }),
+    getRankings: () => calculateCurrentRankings().map(r => ({
+        name: r.name, progress: r.progress, isPlayer: r.isPlayer,
+        gridOrder: r.car.gridOrder, raceLap: r.car.raceLap
+    })),
+    getTrackProgressData,
+    projectOntoTrack,
+    unwrapProgressDelta,
+    initCarRaceProgress,
+    updateCarRaceProgress,
+    updateAllRaceProgress,
+    resyncCarRaceProgress,
+    pointAtS: (s) => {
+        const data = getTrackProgressData();
+        const ss = ((s % data.total) + data.total) % data.total;
+        let seg = data.n - 1;
+        for (let i = 0; i < data.n; i++) {
+            if (ss >= data.cum[i] && ss < data.cum[i] + data.segLen[i]) { seg = i; break; }
+        }
+        const a = data.pts[seg], b = data.pts[(seg + 1) % data.n];
+        const tt = (ss - data.cum[seg]) / data.segLen[seg];
+        return { x: a.x + (b.x - a.x) * tt, y: a.y + (b.y - a.y) * tt, seg };
+    }
+};
 
 function updateRaceRanking(force = false) {
     const now = performance.now();
@@ -2994,15 +3192,7 @@ const PIT_LANE_DIST_SCALED = 50 * SCALE;
 
 allCars.forEach(car => {
   if (car.isPlayer) return;
-  const prevY = car.y; // 記錄移動前的位置
 
-    // --- 新增：AI 過線偵測 (修正排名關鍵) ---
-    const startLineY = trackData.start.y * SCALE;
-    if (!car.currentLap) car.currentLap = 1;
-    if (prevY >= startLineY && car.y < startLineY && car.pitCondition === 'out') {
-        car.currentLap++;
-    }
-  
   const prevAngle = car.angle;
   if (car.tireHealth == null) {
     car.tireHealth = [100, 100, 100, 100];
@@ -3815,7 +4005,9 @@ if (!playerAutoDriving && !inPit) {
 	setText(hudEls.lapHud, `LAP ${displayLap}/${totalLaps}`);
 }
 
-// 不要再用 y 座標排位，統一用 waypoint/lap 排名
+// 排名進度：所有車移動完先統一更新弧長進度，再計圈數同排名
+updateAllRaceProgress();
+handlePlayerLapProgress();
 updateRaceRanking();
 }
 // ===== 世界層結束 =====
@@ -4064,58 +4256,7 @@ if (gameState !== 'title')  {
 		updateCyberSystemLogic();
 	}
 
-		// ====== [ 玩家排名路點進度追蹤：只更新 raceWaypointIndex ] ======
-		const pWps = trackData.waypoints;
-
-		if (pWps && pWps.length) {
-			if (player.raceWaypointIndex == null) {
-				player.raceWaypointIndex = (getNearestWaypointIndex(player) + 1) % pWps.length;
-			}
-
-			const pTarget = pWps[player.raceWaypointIndex];
-
-			if (pTarget) {
-				const pDist = Math.hypot(
-					pTarget.x * SCALE - player.x,
-					pTarget.y * SCALE - player.y
-				);
-
-				if (pDist < 1200) {
-					const oldIndex = player.raceWaypointIndex;
-					const newIndex = (oldIndex + 1) % pWps.length;
-
-					player.raceWaypointIndex = newIndex;
-
-					const oldRelative =
-						(oldIndex - raceStartWaypointIndex + pWps.length) % pWps.length;
-
-					const newRelative =
-						(newIndex - raceStartWaypointIndex + pWps.length) % pWps.length;
-
-					if (newRelative < oldRelative && oldRelative > pWps.length * 0.75) {
-						lap++;
-						player.currentLap = lap;
-						player.raceLap = lap;
-
-						let finishedLapTime = Date.now() - currentLapStartTime;
-						if (lap > 1) {
-							if (!playerBestLap || finishedLapTime < playerBestLap) {
-								playerBestLap = finishedLapTime;
-								setText(hudEls.bestLapDisplay, formatMsToTime(playerBestLap));
-								requestComm(player.spec.driver, "random");
-							}
-						}
-
-						currentLapStartTime = Date.now();
-
-						if (lap >= totalLaps) {
-							finishRace();
-						}
-					}
-				}
-			}
-		}
-		// ======================================
+		// 玩家圈數已改用弧長進度，見 handlePlayerLapProgress()
 
 	
         // ====== [新增：空氣補吸 Slipstream 邏輯] ======
@@ -4272,6 +4413,7 @@ if (pitBtn)  {
 pitBtn.addEventListener('touchstart', handlePitPress,  {
   passive: false 
 });
+pitBtn.addEventListener('touchcancel', (e) => { e.preventDefault(); }, { passive: false });
 pitBtn.addEventListener('mousedown', handlePitPress);
 }
 
@@ -4290,7 +4432,8 @@ window.addEventListener('keydown', e => {
     }
     if (e.code === 'Space' || e.code === 'KeyX') {
         e.preventDefault();
-        keys['Space'] = true;
+        boostInput.keyboard.add(e.code);
+        syncBoostKey();
     }
 	
     if (e.key.toLowerCase() === 'p') {
@@ -4302,7 +4445,8 @@ window.addEventListener('keydown', e => {
 
 window.addEventListener('keyup', e => {
     if (e.code === 'Space' || e.code === 'KeyX') {
-        keys['Space'] = false;
+        boostInput.keyboard.delete(e.code);
+        syncBoostKey();
     }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
         keys[e.key] = false;
@@ -4316,45 +4460,136 @@ const leftBtn = document.getElementById('btnLeft');
 const rightBtn = document.getElementById('btnRight');
 const boostBtn = document.getElementById('boostBtn');
 
-if (upBtn) {
-    upBtn.addEventListener('touchstart', (e) => { e.preventDefault(); keys['ArrowUp'] = true; }, {passive: false});
-    upBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowUp'] = false; });
+// ============================================================
+// Mobile controls（多點觸控安全）
+// - 每隻手指用 touch identifier 追蹤，掣要等最後一隻手指放開先解除
+// - 左右方向鍵：連按兩下 + 按住 = drift；按住期間手指向上 swipe
+//   超過門檻即鎖定 BOOST（等同按住 BOOST 掣），放手先解除。
+//   咁 drift 嗰隻拇指唔使離開方向鍵，都出到 special turn。
+// - touchcancel 同 touchend 一樣清理，唔會黐鍵。
+// ============================================================
+const SWIPE_BOOST_THRESHOLD_PX = 36; // 向上 swipe 幾多 px 先觸發，避免手指微震誤觸
+const steerTouchMaps = { ArrowLeft: new Map(), ArrowRight: new Map() };
+
+function refreshSteerButtonVisual(btn, keyName) {
+    const latched = [...steerTouchMaps[keyName].values()].some(t => t.swipeBoost);
+    btn.classList.toggle('swipe-boost-active', latched);
 }
-if (downBtn) {
-    downBtn.addEventListener('touchstart', (e) => { e.preventDefault(); keys['ArrowDown'] = true; }, {passive: false});
-    downBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowDown'] = false; });
-}
-if (leftBtn) {
-    leftBtn.addEventListener('touchstart', (e) => {
+
+function bindSteerButton(btn, keyName) {
+    if (!btn) return;
+    const touches = steerTouchMaps[keyName];
+
+    btn.addEventListener('touchstart', (e) => {
         e.preventDefault();
         const now = Date.now();
-        if (now - lastTapTime['ArrowLeft'] < 300) isDriftMode = true;
-        lastTapTime['ArrowLeft'] = now;
-        keys['ArrowLeft'] = true;
-    }, {passive: false});
-    leftBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowLeft'] = false; isDriftMode = false; });
-}
-if (rightBtn) {
-    rightBtn.addEventListener('touchstart', (e) => {
+        // 連按方向出 drift（只喺新一按、之前冇手指撳住呢個掣時判定）
+        if (touches.size === 0 && now - lastTapTime[keyName] < 300) isDriftMode = true;
+        lastTapTime[keyName] = now;
+        for (const t of e.changedTouches) {
+            touches.set(t.identifier, { startX: t.clientX, startY: t.clientY, swipeBoost: false });
+        }
+        keys[keyName] = true;
+    }, { passive: false });
+
+    btn.addEventListener('touchmove', (e) => {
         e.preventDefault();
-        const now = Date.now();
-        if (now - lastTapTime['ArrowRight'] < 300) isDriftMode = true;
-        lastTapTime['ArrowRight'] = now;
-        keys['ArrowRight'] = true;
-    }, {passive: false});
-    rightBtn.addEventListener('touchend', (e) => { e.preventDefault(); keys['ArrowRight'] = false; isDriftMode = false; });
+        for (const t of e.changedTouches) {
+            const rec = touches.get(t.identifier);
+            if (!rec || rec.swipeBoost) continue;
+            const dx = t.clientX - rec.startX;
+            const dy = t.clientY - rec.startY;
+            // 向上 swipe 夠距離 + 垂直主導，先鎖定 boost；轉向同 drift 保持不變
+            if (dy <= -SWIPE_BOOST_THRESHOLD_PX && Math.abs(dy) > Math.abs(dx) * 1.2) {
+                rec.swipeBoost = true;
+                boostInput.swipeTouches.add(keyName + ':' + t.identifier);
+                syncBoostKey();
+                refreshSteerButtonVisual(btn, keyName);
+            }
+        }
+    }, { passive: false });
+
+    const endTouch = (e) => {
+        e.preventDefault();
+        if (e.type === 'touchcancel') {
+            // 系統中斷觸控：清晒呢個掣嘅手指，避免黐鍵
+            for (const id of touches.keys()) boostInput.swipeTouches.delete(keyName + ':' + id);
+            touches.clear();
+        } else {
+            for (const t of e.changedTouches) {
+                touches.delete(t.identifier);
+                boostInput.swipeTouches.delete(keyName + ':' + t.identifier);
+            }
+        }
+        syncBoostKey();
+        refreshSteerButtonVisual(btn, keyName);
+        if (touches.size === 0) {
+            keys[keyName] = false;
+            // 左右都冇手指撳住，先解除 drift
+            if (steerTouchMaps.ArrowLeft.size === 0 && steerTouchMaps.ArrowRight.size === 0) {
+                isDriftMode = false;
+            }
+        }
+    };
+    btn.addEventListener('touchend', endTouch, { passive: false });
+    btn.addEventListener('touchcancel', endTouch, { passive: false });
 }
+
+// 上 / 下：追蹤手指數量，最後一隻放開先解除
+function bindHoldButton(btn, keyName) {
+    if (!btn) return;
+    const touches = new Set();
+    btn.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        for (const t of e.changedTouches) touches.add(t.identifier);
+        keys[keyName] = true;
+    }, { passive: false });
+    const endTouch = (e) => {
+        e.preventDefault();
+        if (e.type === 'touchcancel') touches.clear();
+        else for (const t of e.changedTouches) touches.delete(t.identifier);
+        if (touches.size === 0) keys[keyName] = false;
+    };
+    btn.addEventListener('touchend', endTouch, { passive: false });
+    btn.addEventListener('touchcancel', endTouch, { passive: false });
+}
+
+bindHoldButton(upBtn, 'ArrowUp');
+bindHoldButton(downBtn, 'ArrowDown');
+bindSteerButton(leftBtn, 'ArrowLeft');
+bindSteerButton(rightBtn, 'ArrowRight');
+
 if (boostBtn) {
     boostBtn.addEventListener('touchstart', (e) => {
         e.preventDefault();
-        keys['Space'] = true;   // 當作按下 Space
-    }, {passive: false});
+        for (const t of e.changedTouches) boostInput.buttonTouches.add(t.identifier);
+        syncBoostKey();   // 當作按下 Space
+    }, { passive: false });
 
-    boostBtn.addEventListener('touchend', (e) => {
+    const endBoostTouch = (e) => {
         e.preventDefault();
-        keys['Space'] = false;  // 放開 Space
-    }, {passive: false});
+        if (e.type === 'touchcancel') boostInput.buttonTouches.clear();
+        else for (const t of e.changedTouches) boostInput.buttonTouches.delete(t.identifier);
+        syncBoostKey();   // 只解除 BOOST 掣呢個來源，swipe / 鍵盤仍然有效
+    };
+    boostBtn.addEventListener('touchend', endBoostTouch, { passive: false });
+    boostBtn.addEventListener('touchcancel', endBoostTouch, { passive: false });
 }
+
+// 視窗失去焦點時清晒輸入，避免黐鍵
+window.addEventListener('blur', () => {
+    boostInput.keyboard.clear();
+    boostInput.buttonTouches.clear();
+    boostInput.swipeTouches.clear();
+    syncBoostKey();
+    steerTouchMaps.ArrowLeft.clear();
+    steerTouchMaps.ArrowRight.clear();
+    if (leftBtn) refreshSteerButtonVisual(leftBtn, 'ArrowLeft');
+    if (rightBtn) refreshSteerButtonVisual(rightBtn, 'ArrowRight');
+    keys['ArrowUp'] = keys['ArrowDown'] = keys['ArrowLeft'] = keys['ArrowRight'] = false;
+    isDriftMode = false;
+});
+
 // Phase 2: do not load a full-size track image at page load; the selected
 // track loads when the player confirms their car (see confirmBtn).
 if (!raceFinished)  {
