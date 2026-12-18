@@ -1,0 +1,47 @@
+--- /tmp/index_prev_title.html	2026-12-18 02:06:22.523732968 +0000
++++ index.html	2026-12-18 02:06:30.666726872 +0000
+@@ -95,18 +95,37 @@
+ 		  letter-spacing: 0.4vw;
+ 		}
+         #startTitleBtn:hover { transform: scale(1.1); }
+-		/* 橫屏/桌面：直版圖唔好 cover 裁走天空同車，置中成一欄，兩邊藍天漸層 */
++		/* 橫屏/桌面：用闊版賽道圖全屏鋪滿，唔好再置中一欄留藍邊 */
+ 		@media (min-aspect-ratio: 1/1) {
+ 			#titleScreen {
+ 				background:
+-					url('title_bg.webp') center top / auto 100% no-repeat,
++					url('title_bg_wide.webp') center center / cover no-repeat,
+ 					linear-gradient(to bottom, #1e5799 0%, #2989d8 50%, #7db9e8 100%);
++				padding-top: 2.5vh;
++			}
++			/* Logo 跟高度縮放，坐喺上面片藍天 */
++			#titleScreen #titleLogo { width: auto; height: 17vh; max-width: 72vw; margin-bottom: 0; }
++			#titleScreen h2 { font-size: clamp(18px, 3.6vh, 34px); margin-top: 0.5vh; letter-spacing: 0.6vw; }
++			#titleScreen #checkered {
++				width: min(420px, 44vw);
++				border-width: 4px;
++				box-shadow: 0 0 18px rgba(255,255,255,0.65);
++				margin: 1.2vh 0 0;
++			}
++			/* 控制項放左右下角，唔遮中間三架車 */
++			#titleScreen #screenModeSet {
++				position: absolute;
++				left: 3vw;
++				bottom: 4vh;
++				margin: 0;
++			}
++			#titleScreen #startTitleBtn {
++				position: absolute;
++				right: 3vw;
++				bottom: 5vh;
++				padding: 1.6vh 4.5vw;
++				font-size: clamp(18px, 3.6vh, 30px);
+ 			}
+-			/* 橫屏跟返高度縮細，唔好遮晒中間嗰欄賽道同啲車 */
+-			#titleScreen #titleLogo { width: auto; height: 20vh; max-width: 92vw; }
+-			#titleScreen h2 { font-size: clamp(20px, 4.5vh, 40px); }
+-			#titleScreen #checkered { width: min(36vw, 430px); }
+-			#titleScreen #startTitleBtn { padding: 1.2vh 5vw; font-size: clamp(16px, 3.4vh, 28px); }
+ 		}
+         
+         #finishScreen { position: fixed; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 999; }

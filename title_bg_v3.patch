@@ -1,0 +1,110 @@
+--- /tmp/index_v2.html	2026-12-18 02:11:47.776618314 +0000
++++ /home/hatch/workspace/CyberFormula_mini_webp/index.html	2026-12-18 02:11:47.820804862 +0000
+@@ -31,19 +31,17 @@
+ 			flex-direction: column;
+ 			justify-content: flex-start;
+ 			align-items: center;
+-			padding-top: max(3vh, env(safe-area-inset-top));
++			padding-top: max(2.5vh, env(safe-area-inset-top));
+ 			box-sizing: border-box;
+ 			z-index: 999;
+ 		}
+ 		/* 2. 新增 Logo 圖片樣式 (手機適用) */
+ 		#titleLogo {
+ 			/* 確保在大螢幕上不會超過原始尺寸太多 */
+-			max-width: 560px;
+-			/* 手機上佔 86% 闊，坐喺背景圖上面片藍天入面 */
+-			width: 86%;
++			/* 手機佔 86% 闊；同時用 vh 封頂，高身/近正方形視窗唔會谷到成組元素散晒 */
++			width: min(86vw, 48vh, 560px);
+ 			height: auto;
+-			
+-			margin-bottom: 10px;
++			margin-bottom: 0.5vh;
+ 			/* 加上一點點浮起的陰影，讓 Logo 更有立體感 */
+ 			filter: drop-shadow(0px 8px 15px rgba(0, 0, 0, 0.4));
+ 			
+@@ -59,23 +57,23 @@
+ 		/* 3. 調整副標題樣式以配合藍天背景 */
+ 		#titleScreen h2 {
+ 		  font-family: 'Rajdhani', sans-serif;
+-		  font-size: clamp(24px, 5vw, 60px);  /* 細螢幕縮細，大螢幕最多 60 */
++		  font-size: clamp(20px, min(5.5vw, 4.2vh), 52px);
+ 		  color: #00ffea;
+ 		  text-shadow: 0 0 20px #00ffea, 2px 2px 0 rgba(0,40,90,0.85);
+-		  margin-top: -10px;
+-		  letter-spacing: 0.8vw;              /* 用 vw 取代死 10px */
++		  margin: 0;
++		  letter-spacing: min(0.8vw, 0.9vh);
+ 		}
+ 
+ 		#checkered {
+-		  width: min(72vw, 460px);
++		  width: min(72vw, 50vh, 460px);
+ 		  height: auto;
+ 		  aspect-ratio: 15 / 2;               /* 改薄啲，唔好遮住背景啲車 */
+ 		  display: grid;
+ 		  grid-template-columns: repeat(15, 1fr);
+ 		  grid-template-rows: repeat(4, 1fr);
+-		  border: 0.8vw solid #fff;
++		  border: min(0.8vw, 4px) solid #fff;
+ 		  box-shadow: 0 0 3vw rgba(255,255,255,0.8);
+-		  margin: 1.6vh 0 2vh;
++		  margin: 1.2vh 0 1.4vh;
+ 		}
+         #checkered div { width: 100%; height: 100%; background: #000; }
+         #checkered div:nth-child(odd) { background: #fff; }
+@@ -84,8 +82,8 @@
+ 		#startTitleBtn {
+ 		  background: linear-gradient(45deg, #ff1b6b, #ff8c00);
+ 		  color: #fff;
+-		  padding: 1.5vh 8vw;
+-		  font-size: clamp(18px, 4vw, 32px);
++		  padding: 1.4vh min(8vw, 6vh);
++		  font-size: clamp(18px, min(4vw, 3.4vh), 32px);
+ 		  border: none;
+ 		  border-radius: 60px;
+ 		  cursor: pointer;
+@@ -95,8 +93,40 @@
+ 		  letter-spacing: 0.4vw;
+ 		}
+         #startTitleBtn:hover { transform: scale(1.1); }
+-		/* 橫屏/桌面：用闊版賽道圖全屏鋪滿，唔好再置中一欄留藍邊 */
+-		@media (min-aspect-ratio: 1/1) {
++		/* 近正方形/高身桌面（5/8 至 4/3）：直版圖全高置中，兩邊用同一張圖模糊填滿，
++		   唔好 cover 裁走底部啲車，亦唔好留死藍邊 */
++		@media (min-aspect-ratio: 5/8) and (max-aspect-ratio: 4/3) {
++			#titleScreen {
++				background: linear-gradient(to bottom, #1e5799 0%, #2989d8 50%, #7db9e8 100%);
++				padding-top: 3vh;
++				isolation: isolate;
++				overflow: hidden;
++			}
++			#titleScreen::before {
++				content: "";
++				position: absolute;
++				inset: 0;
++				background: url('title_bg.webp') center center / cover no-repeat;
++				filter: blur(28px) brightness(0.72) saturate(1.15);
++				transform: scale(1.18);
++				pointer-events: none;
++			}
++			#titleScreen::after {
++				content: "";
++				position: absolute;
++				inset: 0;
++				background: url('title_bg.webp') center top / auto 100% no-repeat;
++				pointer-events: none;
++			}
++			#titleScreen > * { position: relative; z-index: 1; }
++			/* 元素闊度跟返中間圖欄（56.25vh），成組 compact 喺上半部，底部啲車見得晒 */
++			#titleScreen #titleLogo { width: min(47vh, 560px); }
++			#titleScreen h2 { font-size: clamp(20px, 3.6vh, 44px); }
++			#titleScreen #checkered { width: min(41vh, 460px); margin: 1vh 0 1.2vh; }
++			#titleScreen #startTitleBtn { padding: 1.3vh 5vh; font-size: clamp(18px, 3vh, 30px); }
++		}
++		/* 明確橫屏（>=4/3）先用闊版賽道圖全屏鋪滿 + 左右下角控制項 */
++		@media (min-aspect-ratio: 4/3) {
+ 			#titleScreen {
+ 				background:
+ 					url('title_bg_wide.webp') center center / cover no-repeat,
