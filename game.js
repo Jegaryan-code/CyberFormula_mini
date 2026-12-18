@@ -201,6 +201,20 @@ let inPit = false;
 let pitTimer = 0;
 const PIT_STOP_DURATION = 5.0;
 const MUST_PIT_THRESHOLD = 70;
+// --- AI Boost / Pit 策略調校常數（想改手感改呢度就得） ---
+const AI_BOOST_START_DELAY = 480;        // 開賽後 8 秒先准 boost，起步唔亂放
+const AI_BOOST_DECISION_TICK = 20;       // 每 20 frame 先判定一次（唔再每 frame 30%）
+const AI_BOOST_MIN_STRAIGHT = 2400;      // 前方直路至少咁長（scaled units）先開 boost
+const AI_BOOST_END_TURN_DIST = 650;     // 急彎距離近過呢個就收 boost
+const AI_BOOST_SHARP_TURN = 0.45;        // waypoint 轉角大過呢個 rad 當急彎
+const AI_BOOST_START_STEERING = 0.02;    // 直路判定：轉向細過呢個
+const AI_BOOST_END_STEERING = 0.11;      // 轉向大過呢個即收 boost
+const AI_BOOST_TAILGATE_GAP = 420;       // 前車近過呢個又冇超車位就唔開/收 boost
+const AI_BOOST_MIN_TIRE_HEALTH = 72;     // 胎耗低過呢個唔 boost，留返入 pit
+const AI_TIRE_WEAR_MULTIPLIER = 1.12;    // AI 胎耗倍率（玩家不受影響）
+const AI_BOOST_TIRE_WEAR_MULTIPLIER = 1.25; // AI boost 緊額外胎耗
+const AI_PIT_ENTRY_RADIUS = 380;         // 入 pit 判定半徑（unscaled units）
+const AI_PIT_CRITICAL_HEALTH = 58;       // 低過呢個連最後一圈都入 pit
 const PIT_LANE_SPEED_LIMIT = 20.0;
 const PIT_PARKING_DIST_SCALED = 15;
 const CRITICAL_HEALTH = 5;
@@ -1364,6 +1378,180 @@ function followWaypoints(car) {
   if (car.isAeroMode) emitAeroAirflow(car);
 }
 
+
+// ============================================================
+// AI Boost 時機 + Pit 策略
+// ============================================================
+function aiAvgTireHealth(car) {
+  if (!car.tireHealth || !car.tireHealth.length) return 100;
+  return car.tireHealth.reduce((a, b) => a + b, 0) / car.tireHealth.length;
+}
+
+function aiAngleDiff(a, b) {
+  return Math.atan2(Math.sin(a - b), Math.cos(a - b));
+}
+
+// 向前望：計去到下一個急彎之前有幾長直路（scaled units）
+function aiLookahead(car) {
+  const wp = TRACKS[currentTrack].waypoints;
+  const n = wp.length;
+  const idx = ((car.waypointIndex % n) + n) % n;
+  let distToWaypoint = Math.hypot(wp[idx].x * SCALE - car.x, wp[idx].y * SCALE - car.y);
+  let straightDist = distToWaypoint;
+  let sharpDist = Infinity;
+  for (let k = 0; k < 8; k++) {
+    const a = wp[(idx + k) % n], b = wp[(idx + k + 1) % n], c = wp[(idx + k + 2) % n];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y) * SCALE;
+    const turn = Math.abs(aiAngleDiff(Math.atan2(c.y - b.y, c.x - b.x), Math.atan2(b.y - a.y, b.x - a.x)));
+    if (turn > AI_BOOST_SHARP_TURN) { sharpDist = straightDist + segLen; break; }
+    straightDist += segLen;
+    if (straightDist > 16000) break;
+  }
+  if (sharpDist === Infinity) sharpDist = straightDist;
+  return { straightDist, sharpDist };
+}
+
+// 前車距離（沿車頭方向）同橫向偏移
+function aiFrontGap(car) {
+  const dirX = Math.cos(car.angle), dirY = Math.sin(car.angle);
+  const nX = -dirY, nY = dirX;
+  let gap = Infinity, lateral = 0;
+  const candidates = player ? [...allCars, player] : allCars;
+  candidates.forEach(other => {
+    if (other === car || other.inPit || (other.pitCondition && other.pitCondition !== 'out')) return;
+    const dx = other.x - car.x, dy = other.y - car.y;
+    const relForward = dx * dirX + dy * dirY;
+    const relLateral = dx * nX + dy * nY;
+    if (relForward > 0 && relForward < gap && Math.abs(relLateral) < 260) {
+      gap = relForward; lateral = relLateral;
+    }
+  });
+  return { gap, lateral };
+}
+
+// 每架 AI 開賽時抽性格同 pit 策略，令全場唔會同一時間做同一件事
+function initAIStrategy(car, gridIndex) {
+  const spec = car.spec || {};
+  car.aiBoostAggression = Math.max(0.05, Math.min(1,
+    0.2 + ((spec.acceleration || 4.9) - 4.65) * 0.75 + ((spec.handling || 0.75) - 0.7) * 0.4 + Math.random() * 0.4));
+  let targetLap = (gridIndex % 3 === 2) ? 3 : 2;      // 大部分第 2 圈、部分第 3 圈入 pit
+  if (Math.random() < 0.25) targetLap = targetLap === 2 ? 3 : 2;
+  car.aiPitTargetLap = targetLap;
+  car.aiPitThreshold = targetLap === 2 ? 83 + Math.random() * 5 : 78 + Math.random() * 6;
+  car.aiPitDelayFrames = Math.floor(Math.random() * 720); // latch 後隨機等 0-12 秒先入，唔好成班同一刻衝入 pit
+  car.aiWantsToPit = false;
+  car.aiPitStops = 0;
+  car.lastPitLap = 0;
+  car.lapsSincePit = 0;
+  car._pitLapSeen = 0;
+  car.aiRaceFrames = 0;
+  car.aiBoostDecisionTick = gridIndex * 3;
+  car.aiBoostCooldown = Math.floor(480 + Math.random() * 480);
+}
+
+function updateAIBoost(car) {
+  car.aiRaceFrames = (car.aiRaceFrames || 0) + 1;
+  if (car.aiBoostCooldown > 0) car.aiBoostCooldown--;
+
+  const health = aiAvgTireHealth(car);
+  const blocked = !car.spec || car.spec.hasBoost === false   // 冇 boost 設計嘅車唔准 boost
+    || car.pitCondition !== 'out' || car.inPit
+    || car.aiRaceFrames < AI_BOOST_START_DELAY
+    || health < AI_BOOST_MIN_TIRE_HEALTH
+    || (car.aiWantsToPit && health <= (car.aiPitThreshold || 82));
+
+  if (car.isBoosting) {
+    const look = aiLookahead(car);
+    const front = aiFrontGap(car);
+    const tailgating = front.gap < AI_BOOST_TAILGATE_GAP && Math.abs(front.lateral) < 90 && !(car.overtakeTimer > 0);
+    const interrupted = blocked
+      || Math.abs(car.lastAISteering || 0) > AI_BOOST_END_STEERING
+      || (car.offTrackFactor != null && car.offTrackFactor < 1)
+      || look.sharpDist < AI_BOOST_END_TURN_DIST
+      || tailgating;
+    car.aiBoostTimer--;
+    if (interrupted || car.aiBoostTimer <= 0) {
+      car.isBoosting = false;
+      // 自然完結 cooldown 較長（9-18 秒跟性格），被迫收掣就短啲（5-9 秒）
+      car.aiBoostCooldown = interrupted
+        ? Math.floor((5 + Math.random() * 4) * 60)
+        : Math.floor((18 - 9 * car.aiBoostAggression + Math.random() * 3) * 60);
+    }
+    return;
+  }
+
+  if (blocked || car.aiBoostCooldown > 0) return;
+  car.aiBoostDecisionTick = (car.aiBoostDecisionTick || 0) + 1;
+  if (car.aiBoostDecisionTick % AI_BOOST_DECISION_TICK !== 0) return;
+
+  // 速度比例用 AI 自己巡航極速做基準（舊版用玩家向極速，慢車永遠去唔到門檻）
+  const cruiseSpeed = 26.7 * (car.speedFactor || 1);
+  const speedRatio = (car.forwardSpeed || 0) / cruiseSpeed;
+  const steer = Math.abs(car.lastAISteering || 0);
+  const look = aiLookahead(car);
+  if (look.straightDist < AI_BOOST_MIN_STRAIGHT) return;   // 前面就嚟入彎，唔開
+
+  const onStraight = steer < AI_BOOST_START_STEERING && speedRatio > 0.72;
+  const cornerExit = steer >= AI_BOOST_START_STEERING && steer < 0.055
+    && speedRatio > 0.58 && look.straightDist > AI_BOOST_MIN_STRAIGHT * 1.5;
+  if (!onStraight && !cornerExit) return;
+
+  const front = aiFrontGap(car);
+  const overtaking = car.overtakeTimer > 0;
+  if (front.gap < AI_BOOST_TAILGATE_GAP && Math.abs(front.lateral) < 100 && !overtaking) return; // 唔好 boost 撞前車尾
+
+  let chance = 0.18 + 0.45 * car.aiBoostAggression;
+  if (front.gap >= AI_BOOST_TAILGATE_GAP && front.gap < 1700) chance += 0.3;  // 追車/超車時機
+  if (car.isDrafting) chance += 0.2;                                          // 食緊尾流就順勢開
+  if (cornerExit) chance *= 0.8;
+  if (Math.random() >= chance) return;
+
+  // Boost 長度跟直路長度：2.5-6 秒，唔再固定 7 秒衝入彎
+  const speedPerSec = Math.max(car.forwardSpeed || 0, 10) * MOVE_SCALE * 60;
+  let durationSec = Math.max(2.5, Math.min(6, look.straightDist / speedPerSec * 0.85));
+  if (overtaking || front.gap < 1700) durationSec = Math.max(durationSec, 3.5);
+  car.isBoosting = true;
+  car.aiBoostTimer = Math.round(durationSec * 60);
+}
+
+// Pit 策略判定 + 入口觸發（latch 住，唔會錯過入口要等下一圈先再諗）
+function updateAIPitDecision(car, trackData) {
+  if (car.pitCondition !== 'out' || car.inPit) return;
+  const health = aiAvgTireHealth(car);
+  const displayLap = (car.raceLap || 0) + 1;
+
+  if (car._pitLapSeen !== (car.raceLap || 0)) {
+    if (car._pitLapSeen != null) car.lapsSincePit = (car.lapsSincePit || 0) + 1;
+    car._pitLapSeen = car.raceLap || 0;
+  }
+
+  if (!car.aiWantsToPit) {
+    const finalLap = displayLap >= totalLaps;
+    const critical = health <= AI_PIT_CRITICAL_HEALTH;
+    const planned = displayLap >= (car.aiPitTargetLap || 3) && health <= (car.aiPitThreshold || 82) + 6;
+    const worn = displayLap >= (car.aiPitTargetLap || 3) && health <= (car.aiPitThreshold || 82);
+    const emergency = displayLap >= 2 && health <= MUST_PIT_THRESHOLD;
+    if (critical || (!finalLap && (planned || worn || emergency))) {
+      car.aiWantsToPit = true;
+      car.aiPitReadyFrame = (car.aiRaceFrames || 0) + (car.aiPitDelayFrames || 0);
+    }
+  }
+
+  if (car.aiWantsToPit && trackData.pitEntry && car.lastPitLap !== displayLap) {
+    const dx = car.x / SCALE - trackData.pitEntry.x;
+    const dy = car.y / SCALE - trackData.pitEntry.y;
+    const distToEntry = Math.hypot(dx, dy);
+    const someoneEntering = allCars.some(o => o !== car && o.pitCondition === 'entering');
+    // 有車入緊 pit 就稍等，避免入口塞車；太近入口/胎危急就照入
+    const delayDone = (car.aiRaceFrames || 0) >= (car.aiPitReadyFrame || 0) || health <= 65;
+    if (delayDone && distToEntry < AI_PIT_ENTRY_RADIUS && !(someoneEntering && distToEntry > 240 && health > 65)) {
+      car.pitCondition = 'entering';
+      car.pitWaypointIndex = 0;
+      car.isBoosting = false;
+    }
+  }
+}
+
 function loadTrack(i)  {
   currentTrack = i;
   // Cached: revisiting a track (championship loop / retry) does not refetch.
@@ -1777,7 +1965,7 @@ chosen.forEach((idx, i) =>  {
     aiBoostTimer: 0,                 // 還有幾 frame 結束 boost
     aiBoostCooldown: Math.floor(60 + Math.random() * 240) // 開局先等一陣，唔會一開始就亂放
   });
-
+  initAIStrategy(allCars[allCars.length - 1], i);
 });
 
 }
@@ -2291,6 +2479,11 @@ function updateTireWear(car, deltaTime)  {
   if (isDrifting)  {
     totalWear += NORMAL_WEAR_RATE * DRIFT_WEAR_MULTIPLIER * deltaTime;
   }
+  // AI 策略胎耗：令 AI 喺 5 圈賽入面真係需要入 pit（玩家胎耗不變）
+  if (car.isAI) {
+    totalWear *= AI_TIRE_WEAR_MULTIPLIER;
+    if (car.isBoosting) totalWear *= AI_BOOST_TIRE_WEAR_MULTIPLIER;
+  }
 for (let i = 0;
 i < car.tireHealth.length;
 i++)  {
@@ -2590,7 +2783,7 @@ function getRaceProgress(car) {
 
 function shortCarName(spec) {
     if (!spec || !spec.image) return '';
-    return spec.image.split('/').pop().replace(/\.webp$/i, '').replace(/_/g, ' ');
+    return spec.image.split('/').pop().replace(/\.(webp|png)$/i, '').replace(/_/g, ' ');
 }
 
 // 統一排名計算法，確保 POS、Top 5 同最終名次一致
@@ -3230,6 +3423,14 @@ allCars.forEach(car => {
           car.pitCondition = 'exiting';
           car.pitTimer = 0;
           car.pitWaypointIndex = PIT_PARKING_INDEX + 1;
+          // Pit 策略重置：記低今次，安排下一次
+          car.aiPitStops = (car.aiPitStops || 0) + 1;
+          car.lastPitLap = (car.raceLap || 0) + 1;
+          car.lapsSincePit = 0;
+          car.aiWantsToPit = false;
+          car.aiPitTargetLap = car.lastPitLap + 1; // 下一圈再入：5 圈賽做到兩停
+          car.aiPitThreshold = 78 + Math.random() * 6;
+          car.aiPitDelayFrames = Math.floor(Math.random() * 720);
       }
   } 
   else if (car.pitCondition === 'entering' || car.pitCondition === 'exiting') {
@@ -3293,18 +3494,7 @@ allCars.forEach(car => {
         }
     });
 
-    const avgHealth = car.tireHealth.reduce((a, b) => a + b, 0) / 4;
-    if (avgHealth < MUST_PIT_THRESHOLD && trackData.pitEntry) {
-        const unscaledCarX = car.x / SCALE;
-        const unscaledCarY = car.y / SCALE;
-        const dx = unscaledCarX - trackData.pitEntry.x;
-        const dy = unscaledCarY - trackData.pitEntry.y;
-        const distToEntry = Math.hypot(dx, dy);
-        if (distToEntry < 300) { // 增加判定距離，確保高速時能進 Pit
-            car.pitCondition = 'entering';
-            car.pitWaypointIndex = 0;
-        }
-    }
+    updateAIPitDecision(car, trackData);
     followWaypoints(car);
   }
 
@@ -3364,28 +3554,8 @@ allCars.forEach(car => {
   car.lastTireMarkPosL = { x: currentX_L, y: currentY_L };
   car.lastTireMarkPosR = { x: currentX_R, y: currentY_R };
 
-  // --- [ 1. AI Boost 計時器邏輯 ] ---
-  if (car.aiBoostCooldown > 0) car.aiBoostCooldown--;
-
-  if (car.isBoosting) {
-      car.aiBoostTimer--;
-      if (car.aiBoostTimer <= 0) {
-          car.isBoosting = false;
-          car.aiBoostCooldown = 480; 
-      }
-  } else {
-      if (car.aiBoostCooldown <= 0) {
-          const speedRatio = car.forwardSpeed / aiMaxS;
-          const isStraight = Math.abs(car.lastAISteering || 0) < 0.005; // 稍微放寬判定
-
-          if (speedRatio > 0.76 && isStraight) {
-              if (Math.random() < 0.3) {
-                  car.isBoosting = true;
-                  car.aiBoostTimer = 420; 
-              }
-          }
-      }
-  }
+  // --- [ AI Boost 時機：直路/出彎/超車先開，入彎/貼前車/入 pit 即收 ] ---
+  updateAIBoost(car);
 
   // --- [ 特效繪製 ] ---
   if (car.isBoosting) {
