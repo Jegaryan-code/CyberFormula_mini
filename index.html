@@ -1643,7 +1643,17 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
         <canvas id="game" width="1000" height="1600"></canvas>
         <div id="hud"></div>
         <div id="lapHud">LAP 0/5</div>
-		<button id="quitBtn" style="display: none; position: absolute; top: 10px; left: 75%; transform: translateX(-50%); z-index: 100; background: rgba(150, 0, 0, 0.7); color: white; border: 2px solid #fff; padding: 5px 20px; border-radius: 5px; font-family: Orbitron; cursor: pointer;">QUIT</button>		
+		<div id="pauseMuteBar" style="display:none; position:absolute; left:calc(50% - 44px); bottom:12px; transform:translateX(-50%); z-index:1000; gap:10px;">
+            <button id="pauseBtn" aria-label="Pause" style="width:48px; height:48px; border-radius:50%; background:rgba(0,0,0,0.65); color:#fff; border:2px solid #0ff; font-size:20px; cursor:pointer;">⏸</button>
+            <button id="muteBtn" aria-label="Mute" style="width:48px; height:48px; border-radius:50%; background:rgba(0,0,0,0.65); color:#fff; border:2px solid #0ff; font-size:20px; cursor:pointer;">🔊</button>
+        </div>
+        <div id="pauseOverlay" style="display:none; position:absolute; inset:0; z-index:2000; background:rgba(0,0,0,0.72); flex-direction:column; align-items:center; justify-content:center; gap:18px;">
+            <div style="font-family:Orbitron; font-size:42px; color:#0ff; letter-spacing:4px;">PAUSED</div>
+            <button id="resumeBtn" style="font-family:Orbitron; font-size:20px; padding:12px 44px; background:rgba(0,80,80,0.85); color:#fff; border:2px solid #0ff; border-radius:8px; cursor:pointer;">RESUME</button>
+            <button id="restartBtn" style="font-family:Orbitron; font-size:20px; padding:12px 44px; background:rgba(60,60,0,0.85); color:#fff; border:2px solid #ff0; border-radius:8px; cursor:pointer;">RESTART RACE</button>
+            <button id="pauseQuitBtn" style="font-family:Orbitron; font-size:20px; padding:12px 44px; background:rgba(120,0,0,0.85); color:#fff; border:2px solid #f66; border-radius:8px; cursor:pointer;">QUIT</button>
+        </div>
+        <button id="quitBtn" style="display: none; position: absolute; top: 10px; left: 75%; transform: translateX(-50%); z-index: 100; background: rgba(150, 0, 0, 0.7); color: white; border: 2px solid #fff; padding: 5px 20px; border-radius: 5px; font-family: Orbitron; cursor: pointer;">QUIT</button>		
         <div id="posHud">POS #1/11</div>
         <div id="countdown"></div>
 		<div id="cyberPrompt">Tap Avatar: System Link</div>
@@ -1798,9 +1808,9 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 	  })();
 	</script>
 
-    <script src="cars.js"></script>
-    <script src="track.js"></script>
-    <script src="game.js"></script>
+    <script src="cars.js?v=20261218a"></script>
+    <script src="track.js?v=20261218a"></script>
+    <script src="game.js?v=20261218a"></script>
 </body>
 
 </html>

@@ -104,6 +104,160 @@ function setText(el, value) {
 function setDisplay(el, value) {
     if (el && el._lastDisplay !== value) { el._lastDisplay = value; el.style.display = value; }
 }
+
+// ===== Sound + vibration (WebAudio synthesized, no audio files) =====
+let audioCtx = null, masterGain = null, engineNodes = null, boostNoiseGain = null;
+let soundMuted = false;
+try { soundMuted = localStorage.getItem('cfMuted') === '1'; } catch (e) {}
+let lastVibrateAt = 0;
+function vibratePulse(ms) {
+    const now = Date.now();
+    if (now - lastVibrateAt < 250) return; // throttle: never continuous
+    lastVibrateAt = now;
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {}
+}
+function ensureAudio() {
+    if (audioCtx) {
+        if (audioCtx.state === 'suspended' && !isPaused) audioCtx.resume();
+        return audioCtx;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+        audioCtx = new AC();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = soundMuted ? 0 : 0.9;
+        const comp = audioCtx.createDynamicsCompressor();
+        masterGain.connect(comp); comp.connect(audioCtx.destination);
+        // Engine: sawtooth + sub sine through lowpass, gain by speed.
+        const engGain = audioCtx.createGain(); engGain.gain.value = 0;
+        const engFilter = audioCtx.createBiquadFilter();
+        engFilter.type = 'lowpass'; engFilter.frequency.value = 500; engFilter.Q.value = 2;
+        const osc1 = audioCtx.createOscillator(); osc1.type = 'sawtooth'; osc1.frequency.value = 55;
+        const osc2 = audioCtx.createOscillator(); osc2.type = 'square'; osc2.frequency.value = 28;
+        const osc2Gain = audioCtx.createGain(); osc2Gain.gain.value = 0.5;
+        osc1.connect(engFilter); osc2.connect(osc2Gain); osc2Gain.connect(engFilter);
+        engFilter.connect(engGain); engGain.connect(masterGain);
+        osc1.start(); osc2.start();
+        // Boost: filtered noise loop, gain raised while boosting.
+        const noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+        const data = noiseBuf.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        const noise = audioCtx.createBufferSource(); noise.buffer = noiseBuf; noise.loop = true;
+        const bp = audioCtx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.7;
+        boostNoiseGain = audioCtx.createGain(); boostNoiseGain.gain.value = 0;
+        noise.connect(bp); bp.connect(boostNoiseGain); boostNoiseGain.connect(masterGain);
+        noise.start();
+        engineNodes = { osc1, osc2, engFilter, engGain, noiseBuf };
+    } catch (e) { audioCtx = null; }
+    return audioCtx;
+}
+function playTone(freq, dur, type, vol, slideTo, delay) {
+    if (!audioCtx || soundMuted) return;
+    const t0 = audioCtx.currentTime + (delay || 0);
+    const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+    osc.type = type || 'sine'; osc.frequency.setValueAtTime(freq, t0);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+    g.gain.setValueAtTime(vol || 0.15, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    osc.connect(g); g.connect(masterGain);
+    osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+function playNoiseBurst(dur, vol, filterFreq) {
+    if (!audioCtx || soundMuted || !engineNodes) return;
+    const t0 = audioCtx.currentTime;
+    const src = audioCtx.createBufferSource(); src.buffer = engineNodes.noiseBuf;
+    src.playbackRate.value = 0.7 + Math.random() * 0.3;
+    const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = filterFreq || 400;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    src.connect(f); f.connect(g); g.connect(masterGain);
+    src.start(t0); src.stop(t0 + dur + 0.02);
+}
+const sfx = {
+    click: () => playTone(880, 0.06, 'square', 0.05),
+    countBeep: () => playTone(440, 0.18, 'square', 0.12),
+    go: () => { playTone(880, 0.5, 'square', 0.16); playTone(1320, 0.5, 'sine', 0.10); },
+    radio: () => { playTone(1560, 0.07, 'sine', 0.07); playTone(1560, 0.07, 'sine', 0.07, null, 0.11); },
+    collision: () => { playNoiseBurst(0.16, 0.35, 320); playTone(70, 0.18, 'sine', 0.30, 40); },
+    boostStart: () => playTone(300, 0.35, 'sawtooth', 0.06, 1200),
+    pit: () => { playTone(660, 0.12, 'sine', 0.10); playTone(990, 0.16, 'sine', 0.10, null, 0.14); },
+    finish: () => [523, 659, 784, 1046].forEach((f, i) => playTone(f, 0.32, 'triangle', 0.16, null, i * 0.16)),
+};
+let wasBoostingSfx = false;
+function updateEngineSound() {
+    if (!audioCtx || !engineNodes) return;
+    const t = audioCtx.currentTime;
+    const active = (gameState === 'racing') && !isPaused && !raceFinished && player;
+    const speedRatio = active ? Math.min(1, Math.abs(player.forwardSpeed || 0) / 34) : 0;
+    const freq = 55 + speedRatio * 165 + (isBoosting && active ? 40 : 0);
+    engineNodes.osc1.frequency.setTargetAtTime(freq, t, 0.05);
+    engineNodes.osc2.frequency.setTargetAtTime(freq / 2, t, 0.05);
+    engineNodes.engFilter.frequency.setTargetAtTime(400 + speedRatio * 1400, t, 0.05);
+    engineNodes.engGain.gain.setTargetAtTime(active ? 0.035 + speedRatio * 0.075 : 0, t, 0.08);
+    const boostingNow = !!(active && isBoosting && boostMeter > 0 && boostCooldown <= 0);
+    boostNoiseGain.gain.setTargetAtTime(boostingNow ? 0.10 : 0, t, 0.06);
+    if (boostingNow && !wasBoostingSfx) { sfx.boostStart(); vibratePulse(30); }
+    wasBoostingSfx = boostingNow;
+}
+function setMuted(m) {
+    soundMuted = !!m;
+    try { localStorage.setItem('cfMuted', soundMuted ? '1' : '0'); } catch (e) {}
+    if (masterGain) masterGain.gain.value = soundMuted ? 0 : 0.9;
+    const btn = document.getElementById('muteBtn');
+    if (btn) btn.textContent = soundMuted ? '🔇' : '🔊';
+}
+
+// ===== Pause =====
+let isPaused = false;
+let pauseStartedAt = 0;
+let countdownEndsAt = 0;
+function pauseGame() {
+    if (isPaused || raceFinished) return;
+    if (gameState !== 'racing' && gameState !== 'countdown') return;
+    isPaused = true;
+    pauseStartedAt = Date.now();
+    if (gameState === 'countdown' && countdownInterval) {
+        clearTimeout(countdownInterval); countdownInterval = null;
+    }
+    keys = {}; isDriftMode = false;
+    boostInput.keyboard.clear(); boostInput.buttonTouches.clear(); boostInput.swipeTouches.clear();
+    if (typeof syncBoostKey === 'function') syncBoostKey();
+    const ov = document.getElementById('pauseOverlay');
+    if (ov) ov.style.display = 'flex';
+    if (audioCtx && audioCtx.state === 'running') audioCtx.suspend();
+}
+function resumeGame() {
+    if (!isPaused) return;
+    const dur = Date.now() - pauseStartedAt;
+    // Shift wall-clock timestamps so lap/countdown clocks don't jump.
+    if (raceStartTime) raceStartTime += dur;
+    if (currentLapStartTime) currentLapStartTime += dur;
+    if (countdownStartTime) countdownStartTime += dur;
+    if (countdownEndsAt) countdownEndsAt += dur;
+    isPaused = false;
+    frameAccMs = 0; lastFrameTs = null;
+    const ov = document.getElementById('pauseOverlay');
+    if (ov) ov.style.display = 'none';
+    if (gameState === 'countdown') {
+        const remaining = Math.max(0, countdownEndsAt - Date.now());
+        countdownInterval = setTimeout(() => {
+            gameState = 'racing'; countdownInterval = null; sfx.go();
+        }, remaining);
+    }
+    ensureAudio();
+}
+function restartRace() {
+    isPaused = false;
+    const ov = document.getElementById('pauseOverlay');
+    if (ov) ov.style.display = 'none';
+    const fs = document.getElementById('finishScreen');
+    if (fs) fs.style.display = 'none';
+    frameAccMs = 0; lastFrameTs = null;
+    startRace();
+}
+
 let frameCount = 0;
 let lastRankingUpdate = 0;
 let lastRankingHtml = '';
@@ -236,6 +390,7 @@ let mapOffsetX = 0, mapOffsetY = 0;
 let lastCountdownTime = 0;
 let countdownInterval = null;
 let countdownStartTime = 0;
+let lastCountdownBeep = -1;
 
 const tireMonitorCanvas = document.getElementById('tireMonitorCanvas');
 const tireMonitorCtx = tireMonitorCanvas ? tireMonitorCanvas.getContext('2d') : null;
@@ -322,6 +477,7 @@ function requestComm(driverKey, type) {
     activeComm.text = quotes[Math.floor(Math.random() * quotes.length)];
     activeComm.driverKey = driverKey || "default";
     activeComm.isActive = true;
+    sfx.radio();
     activeComm.timer = 150; // 顯示 2.5 秒
     activeComm.cooldown = 300; // 5 秒後才能有下一個人說話
 }
@@ -1133,6 +1289,10 @@ function drawStartLights(ctx, W, H, countdownStartTime)  {
   if (gameState !== 'countdown' || !countdownStartTime) return;
   const timeElapsed = (Date.now() - countdownStartTime);
   const lightNumber = Math.floor(timeElapsed / 1000);
+  if (lightNumber >= 1 && lightNumber <= 5 && lightNumber !== lastCountdownBeep) {
+      lastCountdownBeep = lightNumber;
+      sfx.countBeep();
+  }
   ctx.save();
   const lights = 5;
   const lightRadius = 30;
@@ -1249,6 +1409,7 @@ function checkCollisions(car1, car2)  {
 		car1.forwardSpeed *= 0.9;
 		car2.forwardSpeed *= 0.9;
 		emitCollisionSparks((car1.x + car2.x)/2, (car1.y + car2.y)/2);
+		if (car1 === player || car2 === player) { sfx.collision(); vibratePulse(60); }
 	}
 }
 
@@ -2049,6 +2210,7 @@ player.prevY = player.y;
 if (!playerAutoDriving && !inPit) {
 setText(hudEls.lapHud, `LAP 0/${totalLaps}`);
 }
+setText(hudEls.lapTimerDisplay, "00:00.00");
 const countdownElement = document.getElementById('countdown');
 if (countdownElement)  {
   countdownElement.style.display = 'none';
@@ -2058,14 +2220,15 @@ if (countdownInterval) {
 	clearTimeout(countdownInterval);
 }
 
+countdownEndsAt = Date.now() + COUNTDOWN_DURATION_MS;
+lastCountdownBeep = -1;
 countdownInterval = setTimeout(() =>  {
   gameState = 'racing';
   countdownInterval = null;
+  sfx.go();
 }
 , COUNTDOWN_DURATION_MS);
-if (typeof loop === 'function')  {
-  requestAnimationFrame(loop);
-}
+frameAccMs = 0; lastFrameTs = null;
 }
 
 function logAICarSpecs() {
@@ -2906,6 +3069,8 @@ function finishRace() {
 
     raceFinished = true;
     gameState = 'finished';
+    sfx.finish();
+    updateEngineSound();
 
     const finalRankings = calculateCurrentRankings();
     const finalPlayerPos = finalRankings.findIndex(r => r.isPlayer) + 1;
@@ -2962,14 +3127,73 @@ function drawTrackBackground(camX, camY, trackData) {
     ctx.drawImage(trackImg, sx, sy, sw, sh, dx, dy, dx2 - dx, dy2 - dy);
 }
 
-function loop() {
-    if (gameState === 'paused' || raceFinished) return;
+// ===== Fixed-timestep frame pacing (60/120/30Hz speed consistency) =====
+// The whole update+render body below is one fixed 1/60s step, exactly as
+// the original 60Hz game ran it. loop() accumulates real elapsed time and
+// runs as many fixed steps as needed: 120Hz screens step every other rAF,
+// 30Hz screens step twice per rAF. Physics/timers are unchanged.
+const FIXED_STEP_MS = 1000 / 60;
+let lastFrameTs = null;
+let frameAccMs = 0;
+const RENDER_METHODS = ['arc','beginPath','clearRect','clip','closePath','drawImage',
+  'fill','fillRect','fillText','lineTo','moveTo','rect','restore','rotate','save',
+  'scale','setLineDash','setTransform','stroke','strokeRect','strokeText','translate'];
+function setRenderSuppressed(on) {
+    // For catch-up steps (e.g. 2nd step on a 30Hz frame) skip canvas drawing;
+    // only the final step of a rAF actually renders.
+    [ctx, dashCtx].forEach(c => {
+        RENDER_METHODS.forEach(m => {
+            if (on) { if (!c['__orig_' + m]) c['__orig_' + m] = c[m]; c[m] = function () {}; }
+            else if (c['__orig_' + m]) { c[m] = c['__orig_' + m]; delete c['__orig_' + m]; }
+        });
+        if (on) {
+            c.__orig_measureText = c.measureText;
+            c.measureText = function () { return { width: 0 }; };
+            c.__orig_createRadialGradient = c.createRadialGradient;
+            c.__orig_createLinearGradient = c.createLinearGradient;
+            const stub = function () { return { addColorStop: function () {} }; };
+            c.createRadialGradient = stub; c.createLinearGradient = stub;
+        } else {
+            if (c.__orig_measureText) { c.measureText = c.__orig_measureText; delete c.__orig_measureText; }
+            if (c.__orig_createRadialGradient) { c.createRadialGradient = c.__orig_createRadialGradient; delete c.__orig_createRadialGradient; }
+            if (c.__orig_createLinearGradient) { c.createLinearGradient = c.__orig_createLinearGradient; delete c.__orig_createLinearGradient; }
+        }
+    });
+}
+function loop(ts) {
+    requestAnimationFrame(loop);
+    if (lastFrameTs == null) { lastFrameTs = ts; return; }
+    const elapsed = ts - lastFrameTs;
+    lastFrameTs = ts;
+    if (isPaused || raceFinished || (gameState !== 'racing' && gameState !== 'countdown')) {
+        frameAccMs = 0;
+        return;
+    }
+    // Cap accumulated time at 250ms (15 steps) so returning from a
+    // background tab / long stall never causes a spiral of catch-up steps.
+    frameAccMs += Math.min(Math.max(elapsed, 0), 250);
+    let steps = Math.floor((frameAccMs + 0.001) / FIXED_STEP_MS);
+    if (steps <= 0) return;
+    if (steps > 15) steps = 15;
+    frameAccMs -= steps * FIXED_STEP_MS;
+    if (frameAccMs > FIXED_STEP_MS) frameAccMs = 0;
+    for (let i = 0; i < steps; i++) {
+        const isLast = i === steps - 1;
+        if (!isLast) setRenderSuppressed(true);
+        try { stepFrame(); } finally { if (!isLast) setRenderSuppressed(false); }
+        if (raceFinished || isPaused) break;
+    }
+    updateEngineSound();
+}
+
+function stepFrame() {
+    if (isPaused || raceFinished) return;
 
     // 1. 基礎背景
     if (sandPattern) { ctx.fillStyle = sandPattern; ctx.fillRect(0, 0, W, H); } 
     else { ctx.fillStyle = '#C2B280'; ctx.fillRect(0, 0, W, H); }
 
-    if (!player) { requestAnimationFrame(loop); return; }
+    if (!player) { return; }
     frameCount++;
 
     const trackData = TRACKS[currentTrack];
@@ -3233,11 +3457,15 @@ if (gameState === 'racing' || gameState === 'countdown') {
     setDisplay(lapTimerHUD, 'block');
     if (isTouchDevice) setDisplay(mobileControls, 'flex');
     setDisplay(quitBtn, 'block');
+    const pmb = document.getElementById('pauseMuteBar');
+    if (pmb && pmb.style.display !== 'flex') pmb.style.display = 'flex';
 } else {
     // 標題、選單、完賽畫面、選車畫面：通通隱藏
     setDisplay(rightUI, 'none');
     setDisplay(mobileControls, 'none');
     setDisplay(quitBtn, 'none');
+    const pmb2 = document.getElementById('pauseMuteBar');
+    if (pmb2 && pmb2.style.display !== 'none') pmb2.style.display = 'none';
     // 額外確保計時器重置
     if (gameState === 'menu' || gameState === 'title') {
         currentLapStartTime = 0;
@@ -3624,7 +3852,6 @@ ctx.restore();
 
 if (gameState === 'countdown')  {
   drawStartLights(ctx, W, H, countdownStartTime);
-  requestAnimationFrame(loop);
   return;
 }
 
@@ -3650,6 +3877,7 @@ if (gameState === 'racing' && !raceFinished)  {
     if (player.pitTimer >= PIT_STOP_DURATION)  {
       tireHealth = [100, 100, 100, 100];
       inPit = false;
+      sfx.pit();
       player.pitTimer = 0;
       playerPitWaypointIndex = PIT_PARKING_INDEX + 1;
       setText(hudEls.lapHud, `PIT LANE - EXITING`);
@@ -4502,7 +4730,6 @@ if (gameState !== 'title')  {
     drawCarMiniBubble(ctx, car); 
   });
 
-  requestAnimationFrame(loop);
 }
 }
 
@@ -4606,6 +4833,9 @@ window.addEventListener('keydown', e => {
         syncBoostKey();
     }
 	
+    if (e.key === 'Escape') {
+        if (isPaused) resumeGame(); else pauseGame();
+    }
     if (e.key.toLowerCase() === 'p') {
         if (gameState === 'racing' && !playerAutoDriving) {
             wantsToPit = true;
@@ -4762,8 +4992,27 @@ window.addEventListener('blur', () => {
 
 // Phase 2: do not load a full-size track image at page load; the selected
 // track loads when the player confirms their car (see confirmBtn).
-if (!raceFinished)  {
-  requestAnimationFrame(loop);
+// ===== Pause / mute / audio-unlock wiring =====
+const pauseBtnEl = document.getElementById('pauseBtn');
+if (pauseBtnEl) pauseBtnEl.onclick = (e) => { e.preventDefault(); ensureAudio(); if (isPaused) resumeGame(); else pauseGame(); };
+const muteBtnEl = document.getElementById('muteBtn');
+if (muteBtnEl) {
+    muteBtnEl.textContent = soundMuted ? '🔇' : '🔊';
+    muteBtnEl.onclick = (e) => { e.preventDefault(); ensureAudio(); setMuted(!soundMuted); if (!soundMuted) sfx.click(); };
 }
+const resumeBtnEl = document.getElementById('resumeBtn');
+if (resumeBtnEl) resumeBtnEl.onclick = () => { ensureAudio(); sfx.click(); resumeGame(); };
+const restartBtnEl = document.getElementById('restartBtn');
+if (restartBtnEl) restartBtnEl.onclick = () => { ensureAudio(); sfx.click(); restartRace(); };
+const pauseQuitBtnEl = document.getElementById('pauseQuitBtn');
+if (pauseQuitBtnEl) pauseQuitBtnEl.onclick = () => location.reload();
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseGame();
+});
+// AudioContext must start from a user gesture (autoplay policy).
+['pointerdown', 'touchstart', 'keydown'].forEach(ev =>
+    window.addEventListener(ev, () => ensureAudio(), { passive: true }));
+
+requestAnimationFrame(loop);
 });
 });
