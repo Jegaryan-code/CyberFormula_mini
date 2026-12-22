@@ -119,6 +119,7 @@ function vibratePulse(ms) {
 function ensureAudio() {
     if (audioCtx) {
         if (audioCtx.state === 'suspended' && !isPaused) audioCtx.resume();
+        startBgm();
         return audioCtx;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -149,6 +150,7 @@ function ensureAudio() {
         noise.connect(bp); bp.connect(boostNoiseGain); boostNoiseGain.connect(masterGain);
         noise.start();
         engineNodes = { osc1, osc2, engFilter, engGain, noiseBuf };
+        startBgm();
     } catch (e) { audioCtx = null; }
     return audioCtx;
 }
@@ -207,6 +209,309 @@ function setMuted(m) {
     if (masterGain) masterGain.gain.value = soundMuted ? 0 : 0.9;
     const btn = document.getElementById('muteBtn');
     if (btn) btn.textContent = soundMuted ? '🔇' : '🔊';
+}
+
+
+// ===== BGM: self-contained MIDI parser + WebAudio synth (no libraries) =====
+// Plays bgm/winners.mid on title/menu and through the race, looping.
+// Routed through masterGain, so the 🔊 mute button controls BGM too.
+let bgmGain = null;
+let bgmSong = null;        // { notes:[{t,dur,note,vel,ch,prog,pan,vol,bend}], duration }
+let bgmLoading = false;
+let bgmTimer = null;
+let bgmNextIdx = 0;
+let bgmLoopStartAt = 0;    // audioCtx time of current loop's t=0
+let bgmVoices = 0;
+const BGM_MAX_VOICES = 24;
+window.__CF_BGM__ = { started: false, notesScheduled: 0, loops: 0, loaded: false };
+
+function parseMidi(buf) {
+    const d = new Uint8Array(buf);
+    const u32 = o => (d[o] * 16777216) + (d[o + 1] << 16) + (d[o + 2] << 8) + d[o + 3];
+    const u16 = o => (d[o] << 8) + d[o + 1];
+    if (d.length < 14 || String.fromCharCode(d[0], d[1], d[2], d[3]) !== 'MThd') throw new Error('not midi');
+    const ntrk = u16(10);
+    let division = u16(12);
+    if (division & 0x8000) division = 480; // SMPTE division unsupported: fall back
+    let pos = 14;
+    const tempos = [];       // {tick, usPerQuarter}
+    const rawNotes = [];     // {tick, endTick, note, vel, ch, prog, pan, vol, bend}
+    let maxTick = 0;
+    for (let tr = 0; tr < ntrk && pos + 8 <= d.length; tr++) {
+        if (String.fromCharCode(d[pos], d[pos + 1], d[pos + 2], d[pos + 3]) !== 'MTrk') break;
+        const len = u32(pos + 4);
+        let p = pos + 8;
+        const end = Math.min(d.length, p + len);
+        let tick = 0, status = 0;
+        const prog = new Array(16).fill(0);
+        const chanVol = new Array(16).fill(100);
+        const chanPan = new Array(16).fill(64);
+        const bend = new Array(16).fill(0);      // semitones
+        const pedal = new Array(16).fill(false);
+        const active = new Map();                // key ch*128+note -> stack of note objs
+        const heldByPedal = [];                  // notes waiting for pedal-up
+        const vlq = () => {
+            let v = 0;
+            while (p < end) { const b = d[p++]; v = (v << 7) | (b & 0x7f); if (!(b & 0x80)) break; }
+            return v;
+        };
+        while (p < end) {
+            tick += vlq();
+            if (p >= end) break;
+            if (d[p] & 0x80) status = d[p++];
+            const hi = status & 0xf0, ch = status & 0x0f;
+            if (status === 0xff) {
+                const type = d[p++]; const l = vlq();
+                if (type === 0x51 && l === 3) tempos.push({ tick, us: (d[p] << 16) + (d[p + 1] << 8) + d[p + 2] });
+                p += l; status = 0;
+            } else if (status === 0xf0 || status === 0xf7) {
+                p += vlq(); status = 0;
+            } else if (hi === 0x90 || hi === 0x80) {
+                const note = d[p], vel = d[p + 1]; p += 2;
+                const key = ch * 128 + note;
+                if (hi === 0x90 && vel > 0) {
+                    const n = { tick, endTick: tick, note, vel, ch, prog: prog[ch],
+                                pan: chanPan[ch], vol: chanVol[ch], bend: bend[ch] };
+                    if (!active.has(key)) active.set(key, []);
+                    active.get(key).push(n);
+                    rawNotes.push(n);
+                } else {
+                    const stack = active.get(key);
+                    if (stack && stack.length) {
+                        const n = stack.shift();
+                        if (pedal[ch]) heldByPedal.push(n); else n.endTick = tick;
+                    }
+                }
+            } else if (hi === 0xb0) {
+                const cc = d[p], val = d[p + 1]; p += 2;
+                if (cc === 7) chanVol[ch] = val;
+                else if (cc === 10) chanPan[ch] = val;
+                else if (cc === 64) {
+                    const down = val >= 64;
+                    if (pedal[ch] && !down) {
+                        for (let i = heldByPedal.length - 1; i >= 0; i--) {
+                            if (heldByPedal[i].ch === ch) { heldByPedal[i].endTick = tick; heldByPedal.splice(i, 1); }
+                        }
+                    }
+                    pedal[ch] = down;
+                }
+            } else if (hi === 0xc0) { prog[ch] = d[p++]; }
+            else if (hi === 0xd0) { p += 1; }
+            else if (hi === 0xe0) {
+                const v = d[p] | (d[p + 1] << 7); p += 2;
+                bend[ch] = (v - 8192) / 8192 * 2; // ±2 semitones (GM default)
+            } else if (hi === 0xa0) { p += 2; }
+            else break;
+        }
+        // Close any notes still sounding at track end.
+        active.forEach(stack => stack.forEach(n => { if (n.endTick <= n.tick) n.endTick = tick; }));
+        heldByPedal.forEach(n => { if (n.endTick <= n.tick) n.endTick = tick; });
+        if (tick > maxTick) maxTick = tick;
+        pos = end;
+    }
+    // Tempo map: tick -> seconds.
+    tempos.sort((a, b) => a.tick - b.tick);
+    if (!tempos.length || tempos[0].tick > 0) tempos.unshift({ tick: 0, us: 500000 });
+    const segs = [];
+    let sec = 0;
+    for (let i = 0; i < tempos.length; i++) {
+        if (i > 0) sec += (tempos[i].tick - tempos[i - 1].tick) / division * tempos[i - 1].us / 1e6;
+        segs.push({ tick: tempos[i].tick, sec, us: tempos[i].us });
+    }
+    const tickToSec = t => {
+        let s = segs[0];
+        for (const sg of segs) { if (sg.tick <= t) s = sg; else break; }
+        return s.sec + (t - s.tick) / division * s.us / 1e6;
+    };
+    const notes = rawNotes.map(n => ({
+        t: tickToSec(n.tick),
+        dur: Math.max(0.05, tickToSec(n.endTick) - tickToSec(n.tick)),
+        note: n.note, vel: n.vel, ch: n.ch, prog: n.prog,
+        pan: (n.pan - 64) / 64, vol: n.vol / 127, bend: n.bend
+    })).sort((a, b) => a.t - b.t);
+    let duration = tickToSec(maxTick);
+    if (notes.length) {
+        const lastEnd = Math.max(...notes.map(n => n.t + n.dur));
+        duration = Math.max(lastEnd, Math.min(duration, lastEnd + 0.5));
+    }
+    return { notes, duration };
+}
+
+function bgmVoiceType(prog) {
+    if (prog < 8) return 'piano';          // piano family
+    if (prog < 16) return 'bell';          // chromatic percussion
+    if (prog < 24) return 'organ';
+    if (prog < 32) return 'pluck';         // guitar
+    if (prog < 40) return 'bass';
+    if (prog < 56) return 'strings';       // strings / ensemble
+    if (prog < 72) return 'lead';          // brass / reed
+    if (prog < 80) return 'lead';          // pipe
+    if (prog < 88) return 'lead';          // synth lead
+    if (prog < 96) return 'pad';           // synth pad
+    return 'pluck';
+}
+
+function bgmPlayNote(n, when) {
+    if (bgmVoices >= BGM_MAX_VOICES) return;
+    const ctx = audioCtx;
+    const vel = Math.pow(n.vel / 127, 1.4);
+    const out = ctx.createGain();
+    let dest = bgmGain;
+    if (ctx.createStereoPanner && Math.abs(n.pan) > 0.05) {
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = Math.max(-0.8, Math.min(0.8, n.pan));
+        pan.connect(bgmGain); dest = pan;
+    }
+    out.connect(dest);
+    const done = () => { bgmVoices--; try { out.disconnect(); } catch (e) {} };
+    bgmVoices++;
+    window.__CF_BGM__.notesScheduled++;
+
+    if (n.ch === 9) { // GM drums
+        const isKick = (n.note === 35 || n.note === 36);
+        const isHat = (n.note === 42 || n.note === 44 || n.note === 46);
+        if (isKick) {
+            const o = ctx.createOscillator(), g = ctx.createGain();
+            o.type = 'sine';
+            o.frequency.setValueAtTime(150, when);
+            o.frequency.exponentialRampToValueAtTime(45, when + 0.12);
+            g.gain.setValueAtTime(0.9 * vel, when);
+            g.gain.exponentialRampToValueAtTime(0.001, when + 0.18);
+            o.connect(g); g.connect(out); o.start(when); o.stop(when + 0.2);
+            o.onended = done;
+        } else {
+            const src = ctx.createBufferSource(); src.buffer = engineNodes.noiseBuf;
+            const f = ctx.createBiquadFilter();
+            f.type = isHat ? 'highpass' : 'bandpass';
+            f.frequency.value = isHat ? 7000 : 1800;
+            const g = ctx.createGain();
+            const dur = isHat ? 0.05 : 0.14;
+            g.gain.setValueAtTime((isHat ? 0.25 : 0.5) * vel, when);
+            g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+            src.connect(f); f.connect(g); g.connect(out);
+            src.start(when); src.stop(when + dur + 0.02);
+            src.onended = done;
+        }
+        return;
+    }
+
+    const freq = 440 * Math.pow(2, (n.note + (n.bend || 0) - 69) / 12);
+    const type = bgmVoiceType(n.prog);
+    const dur = n.dur;
+    const peak = 0.22 * vel * (0.35 + 0.65 * n.vol);
+    const mk = (wave, detune, gainScale) => {
+        const o = ctx.createOscillator(); o.type = wave;
+        o.frequency.value = freq; o.detune.value = detune || 0;
+        const g = ctx.createGain(); g.gain.value = gainScale;
+        o.connect(g); g.connect(out);
+        return { o, g };
+    };
+    let stopAt;
+    if (type === 'piano' || type === 'pluck' || type === 'bell') {
+        // Struck string: bright attack, exponential decay past note-off.
+        const tail = type === 'bell' ? 1.6 : 0.9;
+        stopAt = when + Math.max(dur, 0.25) + tail;
+        const decay = Math.max(dur + tail * 0.7, 0.4);
+        out.gain.setValueAtTime(peak, when);
+        out.gain.exponentialRampToValueAtTime(Math.max(0.0008, peak * 0.25), when + Math.min(0.35, decay * 0.4));
+        out.gain.exponentialRampToValueAtTime(0.0008, when + decay);
+        const a = mk('triangle', 0, 1);
+        const b = mk('sine', 0, 0.45); b.o.frequency.value = freq * 2;
+        const c = mk('sine', 4, 0.16); c.o.frequency.value = freq * 3;
+        [a, b, c].forEach(v => { v.o.start(when); v.o.stop(stopAt); });
+        a.o.onended = done;
+    } else if (type === 'bass') {
+        stopAt = when + dur + 0.08;
+        out.gain.setValueAtTime(peak * 1.2, when);
+        out.gain.setTargetAtTime(peak * 0.7, when, 0.06);
+        out.gain.setTargetAtTime(0.0008, when + dur, 0.03);
+        const a = mk('triangle', 0, 1);
+        const b = mk('sine', 0, 0.7);
+        [a, b].forEach(v => { v.o.start(when); v.o.stop(stopAt); });
+        a.o.onended = done;
+    } else { // organ / strings / lead / pad: sustained with soft edges
+        const attack = type === 'pad' || type === 'strings' ? 0.09 : 0.02;
+        stopAt = when + dur + 0.15;
+        out.gain.setValueAtTime(0.0008, when);
+        out.gain.exponentialRampToValueAtTime(peak * 0.8, when + attack);
+        out.gain.setValueAtTime(peak * 0.8, Math.max(when + attack, when + dur - 0.03));
+        out.gain.exponentialRampToValueAtTime(0.0008, when + dur + 0.12);
+        const wave = type === 'organ' ? 'square' : (type === 'lead' ? 'sawtooth' : 'triangle');
+        const a = mk(wave, -4, 0.6);
+        const b = mk(wave, 4, 0.6);
+        const f = ctx.createBiquadFilter(); f.type = 'lowpass';
+        f.frequency.value = type === 'lead' ? 3200 : 1800;
+        // reroute through filter
+        a.g.disconnect(); b.g.disconnect();
+        a.g.connect(f); b.g.connect(f); f.connect(out);
+        [a, b].forEach(v => { v.o.start(when); v.o.stop(stopAt); });
+        a.o.onended = done;
+    }
+}
+
+function bgmSchedule() {
+    if (!audioCtx || !bgmSong) return;
+    window.__CF_BGM__.ctxState = audioCtx.state;
+    window.__CF_BGM__.ctxTime = audioCtx.currentTime;
+    window.__CF_BGM__.voices = bgmVoices;
+    window.__CF_BGM__.idx = bgmNextIdx;
+    window.__CF_BGM__.masterGain = masterGain ? masterGain.gain.value : null;
+    window.__CF_BGM__.muted = soundMuted;
+    const ahead = audioCtx.currentTime + 0.4;
+    let guard = 0;
+    while (guard++ < 512) {
+        if (bgmNextIdx >= bgmSong.notes.length) {
+            bgmLoopStartAt += bgmSong.duration;
+            bgmNextIdx = 0;
+            window.__CF_BGM__.loops++;
+            if (bgmLoopStartAt > ahead) break;
+            continue;
+        }
+        const n = bgmSong.notes[bgmNextIdx];
+        const when = bgmLoopStartAt + n.t;
+        if (when > ahead) break;
+        if (when >= audioCtx.currentTime - 0.05) bgmPlayNote(n, Math.max(when, audioCtx.currentTime));
+        bgmNextIdx++;
+    }
+}
+
+window.__CF_BGM__.setMuted = m => setMuted(m);
+window.__CF_BGM__.suspend = () => { if (audioCtx) audioCtx.suspend(); };
+window.__CF_BGM__.resume = () => { if (audioCtx) audioCtx.resume(); };
+window.__CF_BGM__.jumpNearLoopEnd = () => {
+    if (audioCtx && bgmSong) {
+        bgmNextIdx = bgmSong.notes.length - 2;
+        bgmLoopStartAt = audioCtx.currentTime - bgmSong.duration + 0.3;
+    }
+};
+function startBgm() {
+    if (!audioCtx || bgmTimer || bgmLoading) return;
+    if (!bgmGain) {
+        bgmGain = audioCtx.createGain();
+        bgmGain.gain.value = 0.5; // modest: engine/SFX stay audible
+        bgmGain.connect(masterGain);
+    }
+    const begin = () => {
+        if (bgmTimer || !bgmSong) return;
+        bgmNextIdx = 0;
+        bgmLoopStartAt = audioCtx.currentTime + 0.08;
+        window.__CF_BGM__.started = true;
+        bgmSchedule();
+        bgmTimer = setInterval(bgmSchedule, 100);
+    };
+    if (bgmSong) { begin(); return; }
+    bgmLoading = true;
+    fetch('bgm/winners.mid?v=20261222b')
+        .then(r => { if (!r.ok) throw new Error('bgm fetch ' + r.status); return r.arrayBuffer(); })
+        .then(buf => {
+            bgmSong = parseMidi(buf);
+            window.__CF_BGM__.loaded = true;
+            window.__CF_BGM__.duration = bgmSong.duration;
+            window.__CF_BGM__.noteCount = bgmSong.notes.length;
+            bgmLoading = false;
+            begin();
+        })
+        .catch(() => { bgmLoading = false; /* silent: game runs without BGM */ });
 }
 
 // ===== Pause =====
@@ -3157,6 +3462,21 @@ function setRenderSuppressed(on) {
             if (c.__orig_measureText) { c.measureText = c.__orig_measureText; delete c.__orig_measureText; }
             if (c.__orig_createRadialGradient) { c.createRadialGradient = c.__orig_createRadialGradient; delete c.__orig_createRadialGradient; }
             if (c.__orig_createLinearGradient) { c.createLinearGradient = c.__orig_createLinearGradient; delete c.__orig_createLinearGradient; }
+            // Property assignments during a suppressed step still take effect
+            // (save/restore are no-ops), so reset leaked state — globalAlpha,
+            // filter, shadow, dash — before the real render step. Without
+            // this the whole frame renders translucent/tinted and flashes
+            // green/blue whenever a frame needs catch-up steps (30Hz, or
+            // dropped frames at 60Hz).
+            c.globalAlpha = 1;
+            c.globalCompositeOperation = 'source-over';
+            c.filter = 'none';
+            c.shadowBlur = 0;
+            c.shadowColor = 'rgba(0, 0, 0, 0)';
+            c.shadowOffsetX = 0;
+            c.shadowOffsetY = 0;
+            c.setLineDash([]);
+            c.lineDashOffset = 0;
         }
     });
 }
@@ -3188,6 +3508,15 @@ function loop(ts) {
 
 function stepFrame() {
     if (isPaused || raceFinished) return;
+
+    // Defensive reset: never let alpha/filter/shadow state from a previous
+    // (possibly render-suppressed) step tint the whole frame.
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
 
     // 1. 基礎背景
     if (sandPattern) { ctx.fillStyle = sandPattern; ctx.fillRect(0, 0, W, H); } 
