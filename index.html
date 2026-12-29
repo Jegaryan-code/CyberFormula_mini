@@ -158,10 +158,30 @@
 			}
 		}
         
-        #finishScreen { position: fixed; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 999; }
-        #finishScreen h1 { font-family: Orbitron, sans-serif; font-size: 120px; color: #00ff41; text-shadow: 0 0 50px #00ff41; }
-        #finalPos { font-size: 60px; margin: 30px 0; text-shadow: 0 0 30px #fff; }
-        #backToMenuBtn { background: #00ff41; color: #000; padding: 25px 100px; font-size: 45px; border: none; border-radius: 60px; cursor: pointer; font-weight: 700; }
+        #finishScreen { position: fixed; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 999; overflow-y: auto; padding: 18px 10px; box-sizing: border-box; text-align: center; }
+        #finishScreen h1 { font-family: Orbitron, sans-serif; font-size: clamp(38px, 9vw, 84px); color: #00ff41; text-shadow: 0 0 50px #00ff41; margin: 0; }
+        #finalPos { font-family: Orbitron, sans-serif; font-size: clamp(24px, 6vw, 48px); margin: 12px 0 4px; color: #fff; text-shadow: 0 0 30px #fff; }
+        #finishSub { font-family: Rajdhani, sans-serif; font-size: clamp(15px, 3.6vw, 21px); color: #9df; margin: 0 0 14px; max-width: 94vw; }
+        #standingsWrap { width: min(94vw, 640px); margin-bottom: 16px; }
+        .standings-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-family: Rajdhani, sans-serif; font-size: clamp(13px, 3.4vw, 18px); color: #ddd; background: rgba(0,20,40,0.75); border: 2px solid rgba(0,255,255,0.5); }
+        .standings-table th:nth-child(1) { width: 9%; }
+        .standings-table th:nth-child(2) { width: 34%; }
+        .standings-table th:nth-child(3) { width: 31%; }
+        .standings-table th:nth-child(4) { width: 10%; }
+        .standings-table th:nth-child(5) { width: 8%; }
+        .standings-table th:nth-child(6) { width: 8%; }
+        .standings-table th { font-family: Orbitron, sans-serif; font-size: 0.72em; color: #0ff; padding: 6px 4px; border-bottom: 2px solid rgba(0,255,255,0.5); letter-spacing: 1px; }
+        .standings-table td { padding: 4px; border-bottom: 1px solid rgba(255,255,255,0.12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .standings-table .st-driver { text-align: left; font-weight: 700; }
+        .standings-table .st-car { text-align: left; color: #aab; font-size: 0.88em; }
+        .standings-table .st-pts { font-weight: 700; color: #fff; }
+        .standings-table tr.st-player td { background: rgba(0,255,255,0.18); color: #0ff; }
+        .standings-table tr.st-player .st-car { color: #9df; }
+        #finishBtns { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+        #backToMenuBtn { background: #00ff41; color: #000; padding: 16px 54px; font-size: clamp(22px, 5.5vw, 38px); border: none; border-radius: 60px; cursor: pointer; font-weight: 700; font-family: Orbitron, sans-serif; }
+        #finishAltBtn { background: rgba(0,40,80,0.9); color: #0ff; padding: 16px 40px; font-size: clamp(18px, 4.5vw, 30px); border: 2px solid #0ff; border-radius: 60px; cursor: pointer; font-weight: 700; font-family: Orbitron, sans-serif; }
+        .champ-save-info { display: block; font-size: 0.55em; font-family: Rajdhani, sans-serif; letter-spacing: 0.5px; margin-top: 2px; opacity: 0.92; }
+        .track-best { font-size: 0.62em; color: #0ff; font-family: Orbitron, sans-serif; margin-top: 4px; }
         
 		#howToPlay {
 			background: rgba(0, 50, 100, 0.4);
@@ -1050,6 +1070,7 @@
 		}
 
 		@keyframes blink { 50% { opacity: 0.3; } }
+	@keyframes loadingSlide { from { transform: translateX(-60%);} to { transform: translateX(210%);} }
 		
 		/* =========================================================
 		   PLAY SCREEN SET OVERRIDE
@@ -1101,6 +1122,178 @@
 		  background: linear-gradient(45deg, #00ccff, #0066ff);
 		  border-color: #ffffff;
 		  box-shadow: 0 0 16px rgba(0, 204, 255, 0.8);
+		}
+
+		/* ---------- Race setup: difficulty + laps ---------- */
+		#raceSetup {
+		  margin: 1.5vh 0 0.5vh;
+		  padding: 12px 16px;
+		  background: rgba(0, 20, 50, 0.62);
+		  backdrop-filter: blur(2px);
+		  border: 2px solid rgba(0, 255, 255, 0.65);
+		  border-radius: 14px;
+		  box-shadow: 0 0 18px rgba(0, 255, 255, 0.25);
+		  text-align: center;
+		  width: min(80vw, 400px);
+		  box-sizing: border-box;
+		}
+		#raceSetup .setting-title { margin: 6px 0 8px; }
+		#raceSetup .setting-title:first-child { margin-top: 0; }
+		.race-setup-buttons {
+		  display: flex;
+		  gap: 8px;
+		  justify-content: center;
+		  flex-wrap: wrap;
+		}
+		.diffBtn, .lapsBtn {
+		  min-width: 84px;
+		  min-height: 44px;
+		  padding: 8px 14px;
+		  border: 2px solid rgba(255,255,255,0.5);
+		  border-radius: 999px;
+		  background: rgba(0,0,0,0.55);
+		  color: #fff;
+		  font-family: Rajdhani, sans-serif;
+		  font-size: clamp(14px, 3vw, 19px);
+		  font-weight: 700;
+		  cursor: pointer;
+		}
+		.diffBtn.active, .lapsBtn.active {
+		  background: linear-gradient(45deg, #00ccff, #0066ff);
+		  border-color: #ffffff;
+		  box-shadow: 0 0 16px rgba(0, 204, 255, 0.8);
+		}
+		.race-setup-note {
+		  margin-top: 10px;
+		  font-family: Rajdhani, sans-serif;
+		  font-size: 12px;
+		  color: rgba(255,255,255,0.75);
+		}
+		.race-settings-line {
+		  font-family: Orbitron, sans-serif;
+		  font-size: clamp(12px, 2.6vw, 16px);
+		  color: #00ffff;
+		  letter-spacing: 0.12em;
+		  margin: 0 0 1vh;
+		  text-shadow: 0 0 10px rgba(0,255,255,0.6);
+		}
+
+		/* ---------- MODIFY screen: weather / tire / boost tune ---------- */
+		#modifyMenu { background: linear-gradient(180deg, #04122e 0%, #0a2a5e 55%, #123a7a 100%); }
+		#modifyPanel {
+		  width: min(92vw, 520px);
+		  padding: 14px 16px 16px;
+		  background: rgba(0, 20, 50, 0.72);
+		  border: 2px solid rgba(0, 255, 255, 0.65);
+		  border-radius: 14px;
+		  box-shadow: 0 0 18px rgba(0, 255, 255, 0.25);
+		  text-align: center;
+		  box-sizing: border-box;
+		}
+		#modifyPanel .setting-title { margin: 12px 0 8px; }
+		#modifyPanel .setting-title:first-child { margin-top: 0; }
+		#modifyCarLine {
+		  font-family: Orbitron, sans-serif;
+		  font-size: clamp(12px, 2.8vw, 16px);
+		  color: #ffd23f;
+		  letter-spacing: 0.08em;
+		  margin-bottom: 4px;
+		}
+		.modify-buttons { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+		.weatherBtn, .tireBtn, .boostTuneBtn {
+		  min-width: 92px;
+		  min-height: 52px;
+		  padding: 7px 10px;
+		  border: 2px solid rgba(255,255,255,0.5);
+		  border-radius: 12px;
+		  background: rgba(0,0,0,0.55);
+		  color: #fff;
+		  font-family: Rajdhani, sans-serif;
+		  font-size: clamp(14px, 3vw, 18px);
+		  font-weight: 700;
+		  cursor: pointer;
+		  line-height: 1.15;
+		}
+		.weatherBtn small, .tireBtn small, .boostTuneBtn small {
+		  display: block;
+		  font-size: 11px;
+		  font-weight: 600;
+		  color: rgba(255,255,255,0.75);
+		}
+		.tireBtn .tire-dot {
+		  display: inline-block;
+		  width: 12px; height: 12px;
+		  border-radius: 50%;
+		  margin-right: 6px;
+		  vertical-align: -1px;
+		  border: 1px solid rgba(255,255,255,0.7);
+		}
+		.weatherBtn.active, .tireBtn.active, .boostTuneBtn.active {
+		  background: linear-gradient(45deg, #00ccff, #0066ff);
+		  border-color: #ffffff;
+		  box-shadow: 0 0 16px rgba(0, 204, 255, 0.8);
+		}
+		.weatherBtn.locked { opacity: 0.85; cursor: default; }
+		.weatherBtn:disabled { color: #fff; }
+		.modify-bar { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+		.modify-bar span { font-size: 10px; width: 34px; text-align: right; color: rgba(255,255,255,0.8); }
+		.modify-bar-bg { flex: 1; height: 6px; background: rgba(255,255,255,0.18); border-radius: 3px; overflow: hidden; }
+		.modify-bar-fill { height: 100%; background: linear-gradient(90deg, #ff8c00, #ffd23f); }
+		#modifySummary {
+		  margin-top: 14px;
+		  font-family: Orbitron, sans-serif;
+		  font-size: clamp(13px, 3vw, 17px);
+		  color: #00ffff;
+		  letter-spacing: 0.08em;
+		  text-shadow: 0 0 10px rgba(0,255,255,0.6);
+		}
+		#modifyBtns { display: flex; gap: 12px; justify-content: center; margin-top: 14px; }
+		#modifyBackBtn {
+		  font-family: Orbitron, sans-serif; font-size: 17px;
+		  padding: 11px 30px; background: rgba(80,0,0,0.85); color: #fff;
+		  border: 2px solid #f66; border-radius: 8px; cursor: pointer; min-height: 48px;
+		}
+		#modifyGoBtn {
+		  font-family: Orbitron, sans-serif; font-size: 20px;
+		  padding: 11px 46px; background: linear-gradient(45deg, #00cc66, #009944); color: #fff;
+		  border: 2px solid #fff; border-radius: 8px; cursor: pointer; min-height: 48px;
+		  box-shadow: 0 0 16px rgba(0, 255, 140, 0.55);
+		}
+		/* Pit / service compound picker */
+		#pitTirePicker {
+		  position: absolute; left: 50%; bottom: 76px; transform: translateX(-50%);
+		  z-index: 1100; display: none; align-items: center; gap: 8px;
+		  flex-wrap: wrap; justify-content: center; width: min(94vw, 372px); box-sizing: border-box;
+		  padding: 8px 12px; background: rgba(0,10,30,0.85);
+		  border: 2px solid #ffd23f; border-radius: 12px;
+		  font-family: Rajdhani, sans-serif; color: #fff;
+		}
+		#pitStopProgress {
+		  flex-basis: 100%; display: flex; align-items: center; gap: 8px;
+		}
+		#pitStopBarWrap {
+		  flex: 1; height: 8px; background: rgba(255,255,255,0.18);
+		  border-radius: 4px; overflow: hidden;
+		}
+		#pitStopBar {
+		  height: 100%; width: 0%;
+		  background: linear-gradient(90deg, #00ccff, #00ff88);
+		  transition: width 0.12s linear;
+		}
+		#pitStopText {
+		  font-family: Orbitron, sans-serif; font-size: 12px; font-weight: 700;
+		  color: #aef3ff; white-space: nowrap; min-width: 118px; text-align: right;
+		}
+		#pitTireLabel { font-weight: 700; font-size: 14px; color: #ffd23f; white-space: nowrap; }
+		.pitTireBtn {
+		  min-width: 44px; min-height: 46px; padding: 6px 8px;
+		  border: 2px solid rgba(255,255,255,0.55); border-radius: 10px;
+		  background: rgba(0,0,0,0.6); color: #fff;
+		  font-family: Orbitron, sans-serif; font-size: 16px; font-weight: 700; cursor: pointer;
+		}
+		.pitTireBtn.active {
+		  background: linear-gradient(45deg, #00ccff, #0066ff);
+		  border-color: #fff; box-shadow: 0 0 12px rgba(0,204,255,0.8);
 		}
 
 		/* ---------- Common gameplay container ---------- */
@@ -1534,17 +1727,40 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
     </div>
     
     <div id="finishScreen">
-        <h1>FINISH!</h1>
+        <h1 id="finishTitle">FINISH!</h1>
         <p id="finalPos">FINAL POS #1</p>
-        <button id="backToMenuBtn">BACK TO MENU</button>
+        <p id="finishSub"></p>
+        <div id="standingsWrap" style="display:none;"></div>
+        <div id="finishBtns">
+            <button id="backToMenuBtn">BACK TO MENU</button>
+            <button id="finishAltBtn" style="display:none;">MENU</button>
+        </div>
     </div>
     
     <div id="mainMenu" class="menu">
 		<img class="menu-logo" src="Cyber_Formula.webp" alt="Cyber Formula Logo">
         <h1>MODE SELECT</h1>
+        <button class="btn" id="continueChampBtn" style="display:none;">CONTINUE CHAMPIONSHIP</button>
         <button class="btn" id="champBtn">CHAMPIONSHIP MODE</button>
 		<button class="btn" id="singleBtn">SINGLE MATCH</button>
         <button class="btn" id="timeBtn">FREE RUN</button>
+        <button class="btn" id="longRaceBtn">SPECIAL LONG RACE</button>
+
+		<div id="raceSetup">
+		  <div class="setting-title">DIFFICULTY</div>
+		  <div class="race-setup-buttons">
+			<button class="diffBtn" data-difficulty="easy">EASY</button>
+			<button class="diffBtn active" data-difficulty="normal">NORMAL</button>
+			<button class="diffBtn" data-difficulty="hard">HARD</button>
+		  </div>
+		  <div class="setting-title">RACE LAPS</div>
+		  <div class="race-setup-buttons">
+			<button class="lapsBtn" data-laps="3">3 LAPS</button>
+			<button class="lapsBtn active" data-laps="5">5 LAPS</button>
+			<button class="lapsBtn" data-laps="10">10 LAPS</button>
+		  </div>
+		  <div class="race-setup-note">A championship in progress keeps its saved settings.</div>
+		</div>
 		
 		<div id="howToPlay" style="background: rgba(0, 50, 100, 0.4); border: 2px solid #00ffff; border-radius: 10px; padding: 15px; margin-top: 20px; width: min(80vw, 400px); text-align: left; font-family: Rajdhani;">
 			<h3 style="margin: 0 0 10px 0; color: #ff8c00; border-bottom: 1px solid rgba(0,255,255,0.3); font-size: 18px;">SYSTEM MANUAL</h3>
@@ -1555,18 +1771,22 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">DRIFT:</span> DOUBLE-TAP ◀ / ▶ + HOLD</li>
 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">SWIPE ↑:</span> ON ◀ / ▶ = BOOST / SPECIAL</li>
 				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">AI HEAD:</span> CYBER ASSISTANT</li>
+				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">LONG RACE:</span> POINT-TO-POINT · RALLY DIRT · SERVICE AREA →</li>
+				<li><span style="color: #00ffff; font-weight: bold; width: 80px; display: inline-block;">MODIFY:</span> WEATHER · TIRE · BOOST TUNE BEFORE GO</li>
 			</ul>
 		</div>
 	</div>
     
     <div id="trackSelect" class="menu">
         <h1>TRACK SELECT</h1>
+        <div class="race-settings-line" id="trackSettingsLine">NORMAL · 5 LAPS</div>
         <div class="track-grid" id="trackGrid"></div>
          <button class="btn" id="confirmTrackBtn">NEXT</button>
     </div>
     
 	<div id="carMenu" class="menu">
 	  <h1>FORMULA SELECT</h1>
+	  <div class="race-settings-line" id="carSettingsLine">NORMAL · 5 LAPS</div>
 	  <div class="container">
 		<div id="carList"></div>
 		<!-- ★ 新增：右側 Formula Spec Panel -->
@@ -1639,6 +1859,47 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 	</div>
 
     
+    <div id="modifyMenu" class="menu">
+	  <h1>MODIFY</h1>
+	  <div id="modifyPanel">
+		<div id="modifyCarLine">-</div>
+		<div class="setting-title">WEATHER</div>
+		<div class="modify-buttons">
+		  <button class="weatherBtn" data-weather="clear">☀ CLEAR<small>Normal grip</small></button>
+		  <button class="weatherBtn" data-weather="rain">🌧 RAIN<small>Slippery · spray</small></button>
+		  <button class="weatherBtn" data-weather="night">🌙 NIGHT<small>Headlights</small></button>
+		</div>
+		<div class="race-setup-note" id="modifyWeatherNote">Pick the conditions for this race</div>
+		<div class="setting-title">TIRE</div>
+		<div class="modify-buttons">
+		  <button class="tireBtn" data-tire="soft"><span class="tire-dot" style="background:#ff3355"></span>SOFT<small>Grip ++ · Wear fast</small></button>
+		  <button class="tireBtn" data-tire="medium"><span class="tire-dot" style="background:#ffd23f"></span>MEDIUM<small>Balanced</small></button>
+		  <button class="tireBtn" data-tire="hard"><span class="tire-dot" style="background:#f2f2f2"></span>HARD<small>Grip - · Wear slow</small></button>
+		  <button class="tireBtn" data-tire="wet"><span class="tire-dot" style="background:#33aaff"></span>WET<small>Rain ++ · Dry poor</small></button>
+		</div>
+		<div class="setting-title">BOOST TUNE</div>
+		<div class="modify-buttons">
+		  <button class="boostTuneBtn" data-boost-tune="sprint">SPRINT
+			<span class="modify-bar"><span>POWER</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:100%"></span></span></span>
+			<span class="modify-bar"><span>TIME</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:52%"></span></span></span>
+		  </button>
+		  <button class="boostTuneBtn" data-boost-tune="balanced">BALANCED
+			<span class="modify-bar"><span>POWER</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:78%"></span></span></span>
+			<span class="modify-bar"><span>TIME</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:78%"></span></span></span>
+		  </button>
+		  <button class="boostTuneBtn" data-boost-tune="endurance">ENDURANCE
+			<span class="modify-bar"><span>POWER</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:62%"></span></span></span>
+			<span class="modify-bar"><span>TIME</span><span class="modify-bar-bg"><span class="modify-bar-fill" style="display:block;width:100%"></span></span></span>
+		  </button>
+		</div>
+		<div id="modifySummary">☀ CLEAR · MEDIUM TIRE · BOOST BALANCED</div>
+		<div id="modifyBtns">
+		  <button id="modifyBackBtn">BACK</button>
+		  <button id="modifyGoBtn">GO!</button>
+		</div>
+	  </div>
+	</div>
+
     <div id="gameContainer">
         <canvas id="game" width="1000" height="1600"></canvas>
         <div id="hud"></div>
@@ -1647,6 +1908,18 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
             <button id="pauseBtn" aria-label="Pause" style="width:48px; height:48px; border-radius:50%; background:rgba(0,0,0,0.65); color:#fff; border:2px solid #0ff; font-size:20px; cursor:pointer;">⏸</button>
             <button id="muteBtn" aria-label="Mute" style="width:48px; height:48px; border-radius:50%; background:rgba(0,0,0,0.65); color:#fff; border:2px solid #0ff; font-size:20px; cursor:pointer;">🔊</button>
         </div>
+        <div id="loadingOverlay" style="display:none; position:absolute; inset:0; z-index:900; background:rgba(0,5,15,0.92); flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; padding:20px; box-sizing:border-box;">
+            <div style="font-family:Orbitron; font-size:34px; color:#0ff; letter-spacing:4px;">LOADING TRACK…</div>
+            <div id="loadingTrackName" style="font-family:Rajdhani; font-size:20px; color:#fff;"></div>
+            <div id="loadingBarWrap" style="width:min(70vw,360px); height:10px; border:2px solid #0ff; border-radius:6px; overflow:hidden;">
+                <div id="loadingBar" style="height:100%; width:40%; background:#0ff; animation:loadingSlide 1.1s ease-in-out infinite alternate;"></div>
+            </div>
+            <div id="loadingError" style="display:none; font-family:Rajdhani; font-size:17px; color:#f88; max-width:90vw; word-break:break-all;"></div>
+            <div id="loadingBtns" style="display:none; gap:14px;">
+                <button id="loadingRetryBtn" style="font-family:Orbitron; font-size:18px; padding:10px 36px; background:rgba(0,80,80,0.85); color:#fff; border:2px solid #0ff; border-radius:8px; cursor:pointer;">RETRY</button>
+                <button id="loadingBackBtn" style="font-family:Orbitron; font-size:18px; padding:10px 36px; background:rgba(80,0,0,0.85); color:#fff; border:2px solid #f66; border-radius:8px; cursor:pointer;">BACK</button>
+            </div>
+        </div>
         <div id="pauseOverlay" style="display:none; position:absolute; inset:0; z-index:2000; background:rgba(0,0,0,0.72); flex-direction:column; align-items:center; justify-content:center; gap:18px;">
             <div style="font-family:Orbitron; font-size:42px; color:#0ff; letter-spacing:4px;">PAUSED</div>
             <button id="resumeBtn" style="font-family:Orbitron; font-size:20px; padding:12px 44px; background:rgba(0,80,80,0.85); color:#fff; border:2px solid #0ff; border-radius:8px; cursor:pointer;">RESUME</button>
@@ -1654,6 +1927,17 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
             <button id="pauseQuitBtn" style="font-family:Orbitron; font-size:20px; padding:12px 44px; background:rgba(120,0,0,0.85); color:#fff; border:2px solid #f66; border-radius:8px; cursor:pointer;">QUIT</button>
         </div>
         <button id="quitBtn" style="display: none; position: absolute; top: 10px; left: 75%; transform: translateX(-50%); z-index: 100; background: rgba(150, 0, 0, 0.7); color: white; border: 2px solid #fff; padding: 5px 20px; border-radius: 5px; font-family: Orbitron; cursor: pointer;">QUIT</button>		
+        <div id="pitTirePicker">
+            <span id="pitTireLabel">PIT · TIRE:</span>
+            <button class="pitTireBtn" data-tire="soft" style="border-color:#ff3355">S</button>
+            <button class="pitTireBtn" data-tire="medium" style="border-color:#ffd23f">M</button>
+            <button class="pitTireBtn" data-tire="hard" style="border-color:#f2f2f2">H</button>
+            <button class="pitTireBtn" data-tire="wet" style="border-color:#33aaff">W</button>
+            <div id="pitStopProgress">
+                <div id="pitStopBarWrap"><div id="pitStopBar"></div></div>
+                <span id="pitStopText"></span>
+            </div>
+        </div>
         <div id="posHud">POS #1/11</div>
         <div id="countdown"></div>
 		<div id="cyberPrompt">Tap Avatar: System Link</div>
@@ -1668,9 +1952,9 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 
 			<!-- 2. 圈速計時面板 -->
 			<div id="lapTimerHUD" class="cyber-panel" style="width: 200px; text-align: center;">
-				<div class="radio-header" style="color: #00ffff;">LAP TIME</div>
+				<div class="radio-header" id="lapTimerTitle" style="color: #00ffff;">LAP TIME</div>
 				<div id="lapTimerDisplay" style="font-size: 22px; font-weight: 700; font-family: 'Orbitron';">00:00.00</div>
-				<div style="font-size: 11px; color: #aaa; margin-top: 2px;">BEST: <span id="bestLapDisplay">--:--.--</span></div>
+				<div style="font-size: 11px; color: #aaa; margin-top: 2px;"><span id="bestLapLabel">BEST: </span><span id="bestLapDisplay">--:--.--</span></div>
 			</div>
 
 			<!-- 3. 無線電通訊 (原本有的) -->
@@ -1784,16 +2068,16 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 			});
 		  });
 
-		  // FORMULA SELECT 的 GO!，按了才進入 gameplay UI
-		  const confirmBtn = document.getElementById('confirmBtn');
-		  if (confirmBtn) {
-			confirmBtn.addEventListener('click', () => {
+		  // MODIFY 的 GO!，按了才進入 gameplay UI（揀車 GO 只去 MODIFY）
+		  const modifyGoBtn = document.getElementById('modifyGoBtn');
+		  if (modifyGoBtn) {
+			modifyGoBtn.addEventListener('click', () => {
 			  setTimeout(() => setGamePlaying(true), 100);
 			});
 		  }
 
 		  // 返回 menu / quit / finish 時關閉 gameplay UI
-		  ['backToMenuBtn', 'quitBtn', 'startTitleBtn', 'champBtn', 'singleBtn', 'timeBtn'].forEach(id => {
+		  ['backToMenuBtn', 'quitBtn', 'startTitleBtn', 'champBtn', 'singleBtn', 'timeBtn', 'longRaceBtn', 'confirmBtn', 'modifyBackBtn'].forEach(id => {
 			const el = document.getElementById(id);
 			if (el) {
 			  el.addEventListener('click', () => {
@@ -1808,9 +2092,9 @@ body.screen-mobile.mobile-landscape #moveHorizontal {
 	  })();
 	</script>
 
-    <script src="cars.js?v=20261222c"></script>
-    <script src="track.js?v=20261222c"></script>
-    <script src="game.js?v=20261222c"></script>
+    <script src="cars.js?v=20261229b"></script>
+    <script src="track.js?v=20261229b"></script>
+    <script src="game.js?v=20261229b"></script>
 </body>
 
 </html>
